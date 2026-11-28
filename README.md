@@ -1,178 +1,182 @@
 # LinkoArts build
 
-**Русский** · [English](README.en.md)
+**English** · [Русский](README.ru.md)
 
-**Сборка VIctory-NVIDIA, настроенная и измеренная под видеокарты NVIDIA с 8 ГБ памяти.**
-Тестовый билд 0.10 · 28.11.2026 · проверено на RTX 4060 8 ГБ + Ryzen 5 7500F, 32 ГБ
+**A build of VIctory-NVIDIA tuned and measured for NVIDIA cards with 8 GB of video memory.**
+Test build 0.10 · 2026-11-28 · tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
 
-![license](https://img.shields.io/badge/лицензия-GPL--3.0--or--later-blue)
-![build](https://img.shields.io/badge/билд-0.10%20тестовый-orange)
-![gpu](https://img.shields.io/badge/видеокарта-NVIDIA%20RTX%208%20ГБ-76b900)
+![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
+![build](https://img.shields.io/badge/build-0.10%20test-orange)
+![gpu](https://img.shields.io/badge/GPU-NVIDIA%20RTX%208%20GB-76b900)
 ![os](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
 
-Это раннер — программа-прослойка, на которой запускается **ваша собственная копия** игры для
-Xbox Series. Самой игры, её файлов и файлов NVIDIA здесь нет и не будет. Проект не связан с
-разработчиком и издателем игры и с NVIDIA и ими не одобрен.
+This is a runner: a compatibility layer that starts **your own copy** of a game made for Xbox
+Series. The game, its files and NVIDIA's files are not here and never will be. The project is not
+affiliated with or endorsed by the game's developer or publisher, or by NVIDIA.
 
 ---
 
-## Предыстория
+## How it came about
 
-Билд вырос из одного вопроса: можно ли играть на обычной карте с 8 ГБ, а не только на топовых.
-26 ноября 2026 года первая сборка, которую удалось запустить на RTX 4060, давала у причала
-11 кадров в секунду. Дальше три дня шла одна и та же работа: брать лучшую открытую основу,
-запускать одну и ту же сцену по сценарию, искать по журналам и профилям, на что уходит кадр,
-и оставлять только то, что повторяемо прибавляет кадры и не портит картинку.
+The build grew out of one question: can this be played on an ordinary 8 GB card, not only on
+top-end ones? On 26 November 2026 the first build that started on an RTX 4060 gave 11 frames a
+second at the dock. Three days of the same work followed: take the best open base, run one and
+the same scripted scene, find in the logs and profiles where a frame's time goes, and keep only
+what adds frames repeatably and does not spoil the picture.
 
-Так нашлись вещи, которых не видно в настройках: готовый профиль драйвера NVIDIA для чужой игры,
-из-за которого каждый кадр ждал 8–10 мс; «будильник» видеокарты, отнимавший три кадра; запас
-буферов, из-за которого каждый седьмой запуск шёл в полтора раза медленнее. Итог на сегодня —
-**24 настоящих кадра у причала вместо 11**, и карта при этом загружена на 99 %: дальше её
-ограничивает уже сама игра, а не прослойка.
+That is how things turned up that no settings page shows: a ready NVIDIA driver profile of
+another game that made every frame wait 8-10 ms; a keep-awake load for the card that cost three
+frames; a reserve of buffers so small that every seventh launch ran one and a half times slower.
+Where it stands today: **24 real frames at the dock where there were 11**, with the card 99 %
+busy. From here it is the game itself that limits the card, not the layer.
 
 ---
 
-## Что получается на RTX 4060
+## What you get on an RTX 4060
 
-![Настоящих кадров в секунду по билдам](docs/linkoarts/fps.svg)
+![Real frames a second by build](docs/linkoarts/fps.en.svg)
 
-Настоящие кадры, без генерации, одна и та же сцена по сценарию (причал, около 6 тысяч отрисовок
-в кадре), запуск самого пакета:
+Real frames, no frame generation, the same scripted scene (the dock, about 6,000 draw calls a
+frame), started from the package itself:
 
-| Запуск | Кадров в секунду |
+| Launch | Frames a second |
 |---|---|
-| `Играть.cmd` — DLSS «баланс» | **23,7–24,9** |
-| `Играть (чётче).cmd` — DLSS «качество» | 22,5–23,9 |
-| `Играть.cmd -Dlss off` — без DLSS | 19,0–20,5 |
-| `Играть (генерация кадров).cmd` | 21,6 настоящих, **43 на экране** |
+| `Играть.cmd` (Play) — DLSS balanced | **23.7-24.9** |
+| `Играть (чётче).cmd` (Play, sharper) — DLSS quality | 22.5-23.9 |
+| `Играть.cmd -Dlss off` — no DLSS | 19.0-20.5 |
+| `Играть (генерация кадров).cmd` (Play, frame generation) | 21.6 real, **43 on screen** |
 
-В тяжёлых видах (заросли, город, 9–12 тысяч отрисовок) — 16,5–17,8 настоящих кадра; с генерацией
-31–33 на экране.
+In heavy views (thick vegetation, the city: 9,000-12,000 draw calls) it is 16.5-17.8 real frames;
+with frame generation 31-33 on screen.
 
-| Билд | Причал, обычный ракурс | Причал, тяжёлый ракурс |
+| Build | Dock, usual view | Dock, heavy view |
 |---|---|---|
-| 0.4 | 19,2–20,4 | 10,9–11,8 |
-| 0.5 | 20,9–21,5 | 12,3–12,7 |
-| 0.8 | 20–21 | 16,0–16,1 |
-| 0.9 | 22,4–23,3 | 16,5–17,7 |
-| **0.10** | **23,7–24,9** | 16,3–17,8 |
+| 0.4 | 19.2-20.4 | 10.9-11.8 |
+| 0.5 | 20.9-21.5 | 12.3-12.7 |
+| 0.8 | 20-21 | 16.0-16.1 |
+| 0.9 | 22.4-23.3 | 16.5-17.7 |
+| **0.10** | **23.7-24.9** | 16.3-17.8 |
 
-**Честно о пределе.** В этих сценах RTX 4060 загружена на 99–100 % на полной частоте, а команды
-самой игры занимают на ней около 39 мс кадра. Это потолок примерно в 25 кадров у причала, что бы
-ни делала прослойка; 30 настоящих кадров на такой карте в открытом мире сейчас нет ни у одной
-сборки. Больше 30 на экране даёт только генерация кадров.
+**The limit, plainly.** In these scenes the RTX 4060 is 99-100 % busy at full clock, and the
+game's own commands take about 39 ms of card time a frame. That is a ceiling of roughly 25 frames
+at the dock whatever the layer does; no build has 30 real frames in the open world on a card like
+this today. More than 30 on screen comes only from frame generation.
 
 ---
 
-## Чем отличается от основы
+## What is different from the base
 
 | | |
 |---|---|
-| **Нет задержки показа кадра** | У драйвера NVIDIA есть готовый профиль другой игры для файла `victory.exe`: под ним каждый кадр ждал 8–10 мс. Раннер назван `LinkoArts-VI.exe` — показ занимает 0,4 мс. |
-| **Меньше работы процессора** | Поток подачи команд работает 29,5 мс на кадр вместо 45: константы отрисовок не идут через видеокарту, записи игры в память обрабатываются без тысячи смен защиты страниц за кадр, текстуры перепроверяются втрое реже. |
-| **Выключен «будильник карты»** | На RTX 4060 он отнимал до 3 кадров в секунду. |
-| **Нет «медленных запусков»** | Раньше примерно один запуск из семи шёл в 13–14 кадров вместо 19–20: запас рабочих буферов был мал. |
-| **8 ГБ используются целиком** | Геометрия и константы игры лежат в памяти карты; простаивавший резерв около 2 ГБ отдан текстурам. |
-| **Тяжёлые сцены** | Убраны остановки подачи команд на 30–40 мс за кадр в зарослях и городе. |
-| **Игра без геймпада** | Мышь поворачивает камеру, кнопки мыши — курки, привычные клавиши. |
-| **Запуск в два щелчка** | Игра находится сама, стартовая кнопка нажимается сама, DLSS скачивается одним файлом с GitHub NVIDIA. |
+| **No wait at the present** | NVIDIA's driver has a ready profile of another game for a file named `victory.exe`: under it every frame waited 8-10 ms. The runner is named `LinkoArts-VI.exe`, and a present takes 0.4 ms. |
+| **Less CPU work** | The thread that submits commands works 29.5 ms a frame instead of 45: draw constants no longer go through the card, the game's writes to memory are handled without a thousand page-protection changes a frame, textures are re-checked three times less often. |
+| **The card's keep-awake load is off** | On an RTX 4060 it cost up to 3 frames a second. |
+| **No "slow launches"** | About one launch in seven used to run at 13-14 frames instead of 19-20: the reserve of working buffers was too small. |
+| **All 8 GB are used** | The game's geometry and constants live in the card's memory; an idle reserve of about 2 GB went to textures. |
+| **Heavy scenes** | Stops of 30-40 ms a frame in vegetation and the city are gone. |
+| **No gamepad needed** | The mouse turns the camera, mouse buttons are the triggers, the usual keys work. |
+| **Two-click launch** | The game is found automatically, the start button is pressed automatically, DLSS is fetched by one file from NVIDIA's own GitHub. |
 
-Картинка не урезана: полное разрешение текстур, профиль Series S, выключены только проходы,
-результат которых в этой сборке никто не читает (подготовка геометрии под трассировку лучей).
+The picture is not cut down: full texture resolution, the Series S profile, and only those passes
+are off whose results nothing in this build reads (geometry prepared for ray tracing).
 
-Полный перечень местных правок кода и настроек с замерами — в
-[linkoarts/CHANGES.txt](linkoarts/CHANGES.txt).
+Every local change to the code and every launch setting, with what it measured, is listed in
+[linkoarts/CHANGES.txt](linkoarts/CHANGES.txt) (in Russian).
 
 ---
 
-## Быстрый старт
+## Quick start
 
-Нужны: Windows 10/11 x64, видеокарта NVIDIA RTX с 8 ГБ и свежим драйвером, процессор с AVX2,
-32 ГБ памяти, игра на SSD (папка с файлом `Game\game_scarlett_master.exe`).
+You need: Windows 10/11 x64, an NVIDIA RTX card with 8 GB and a current driver, a CPU with AVX2,
+32 GB of RAM, the game on an SSD (the folder with `Game\game_scarlett_master.exe`).
 
-1. Скачайте архив `LinkoArts-build.zip` из раздела [Releases](../../releases) и распакуйте его
-   **целиком** в папку игры, рядом с папкой `Game`.
-2. Один раз запустите **«Подготовка шейдеров (один раз).cmd»** — 2–5 минут.
-3. По желанию один раз: **«Скачать DLSS (один раз).cmd»** — около 70 МБ библиотек NVIDIA с их
-   GitHub. С DLSS на 4 кадра быстрее.
-4. Запускайте **«Играть.cmd»**.
+1. Download `LinkoArts-build.zip` from [Releases](../../releases) and unpack **all of it** into
+   the game's folder, next to the `Game` folder.
+2. Once: run **`Подготовка шейдеров (один раз).cmd`** (Prepare shaders, once) — 2-5 minutes.
+3. Optional, once: **`Скачать DLSS (один раз).cmd`** (Download DLSS, once) — about 70 MB of
+   NVIDIA's libraries from their GitHub. With DLSS it is 4 frames faster.
+4. Start **`Играть.cmd`** (Play).
 
-| Файл запуска | Что делает |
+| Launch file | What it does |
 |---|---|
-| `Играть.cmd` | DLSS «баланс» — основной режим |
-| `Играть (чётче).cmd` | DLSS «качество»: резче, на 1 кадр медленнее |
-| `Играть (быстрее).cmd` | DLSS «производительность» |
-| `Играть (макс. скорость).cmd` | без теней солнца на средней дальности, +1,5–2 кадра |
-| `Играть (генерация кадров).cmd` | генерация кадров DLSS (RTX 40 и новее): вдвое больше кадров на экране |
+| `Играть.cmd` | DLSS balanced — the main mode |
+| `Играть (чётче).cmd` | DLSS quality: sharper, 1 frame slower |
+| `Играть (быстрее).cmd` | DLSS performance |
+| `Играть (макс. скорость).cmd` | no sun shadows at middle distance, +1.5-2 frames |
+| `Играть (генерация кадров).cmd` | DLSS frame generation (RTX 40 and later): twice the frames on screen |
 
-Клавиши: `W A S D` — движение, мышь — камера (щелчок в окне захватывает мышь, `F2` отпускает),
-`F1` — меню настроек, `F3` — панель с кадрами, `F5 / F6 / F7` — генерация кадров.
+Keys: `W A S D` move, the mouse turns the camera (a click in the window takes the mouse, `F2`
+lets it go), `F1` settings menu, `F3` panel with the frame rate, `F5 / F6 / F7` frame generation.
 
-Подробная инструкция, известные проблемы и что делать, если что-то не так:
-[linkoarts/README.md](linkoarts/README.md) и [linkoarts/КАК ЗАПУСТИТЬ.txt](linkoarts/КАК%20ЗАПУСТИТЬ.txt).
-
----
-
-## Как это проверялось
-
-- Каждая настройка измерена в одной и той же сцене по сценарию (клавиши подаются скриптом),
-  по 2–9 прогонов; прирост считается, только если он повторяется.
-- Три контрольные сцены: причал, ходьба с поворотами камеры, заросли на 10–12 тысяч отрисовок.
-- 15-минутный прогон пакета без единой ошибки в журнале.
-- Снимков игры в репозитории нет — по правилу проекта (docs/asset-policy.md); график нарисован
-  по числам из журналов.
-
-Что пробовалось и **не дало** прироста (оставлено выключенным, чтобы другие могли перепроверить):
-отдельное ядро процессора потоку подачи, опрос защиты памяти одним потоком, учёт записей по
-4 КБ, девять настроек самой игры (тени, трава, отражения, размытие, разрешение интерфейса).
+The English how-to: [linkoarts/HOW-TO-RUN.en.md](linkoarts/HOW-TO-RUN.en.md). The full manual,
+known problems and what to do when something goes wrong are in Russian:
+[linkoarts/README.md](linkoarts/README.md).
 
 ---
 
-## Собрать самому
+## How it was checked
 
-Готовый раннер лежит в архиве релиза; собрать его из этого репозитория можно так
-(нужны Rust — версия закреплена в `rust-toolchain.toml` — и сборочные инструменты MSVC с Windows SDK):
+- Every setting was measured in one and the same scripted scene (keys are fed by a script), 2 to
+  9 runs each; a gain counts only if it repeats.
+- Three control scenes: the dock, a walk with camera turns, vegetation at 10,000-12,000 draw
+  calls.
+- A 15-minute run of the package without a single error in the log.
+- There are no pictures of the game in the repository, by the project's rule
+  (docs/asset-policy.md); the chart is drawn from the logs' numbers.
+
+What was tried and gave **no** gain (left in the code, switched off, so that others can check):
+a processor core of its own for the submitting thread, asking the memory guards from one thread,
+tracking writes by 4 KiB, nine of the game's own settings (shadows, grass, reflections, motion
+blur, interface resolution).
+
+---
+
+## Build it yourself
+
+The ready runner is in the release archive; to build it from this repository you need Rust (the
+version is pinned in `rust-toolchain.toml`) and the MSVC build tools with a Windows SDK:
 
 ```powershell
 cargo build --release --locked -p victory
 ```
 
-Получится `target\release\victory.exe`. Положите его как `linkoarts\runner\LinkoArts-VI.exe`
-(имя важно — см. таблицу выше) рядом с `vcruntime140.dll`, и папка `linkoarts` станет тем же
-пакетом, что в релизе.
+That gives `target\release\victory.exe`. Put it as `linkoarts\runner\LinkoArts-VI.exe` (the name
+matters, see the table above) next to `vcruntime140.dll`, and the `linkoarts` folder is the same
+package as in the release.
 
 ---
 
-## Что в репозитории
+## What is in the repository
 
-| Путь | Что там |
+| Path | What is there |
 |---|---|
-| `linkoarts/` | запускатель билда: файлы запуска, скрипты, инструкции, перечень правок |
-| `crates/`, `apps/`, `xtask/` | исходный код раннера: основа VIctory-NVIDIA (коммит `63b902f`) с местными правками |
-| `docs/README-VIctory-NVIDIA.md` | README основы без изменений (на английском) |
-| `README.en.md`, `linkoarts/HOW-TO-RUN.en.md` | эта страница и инструкция к запуску на английском |
-| `docs/linkoarts/` | график кадров |
+| `linkoarts/` | the build's launcher: start files, scripts, manuals, the list of changes |
+| `crates/`, `apps/`, `xtask/` | the runner's source: the VIctory-NVIDIA base (commit `63b902f`) with the local changes |
+| `docs/README-VIctory-NVIDIA.md` | the base's own README, unchanged |
+| `docs/linkoarts/` | the frame rate chart |
+| `README.ru.md` | this page in Russian |
 
-История коммитов основы сохранена целиком; местные правки идут отдельными коммитами поверх неё.
+The base's commit history is kept whole; the local changes are separate commits on top of it.
 
 ---
 
-## Авторы и лицензия
+## Credits and license
 
-Почти вся работа здесь — авторов проектов, на которых стоит эта сборка:
+Nearly all of the work here belongs to the authors of the projects this build stands on:
 
-- [VIctory](https://github.com/Marvisak/VIctory) — Marvisak и участники: загрузчик, службы
-  среды, слой Direct3D 12, перевод шейдеров;
-- [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) — trustno1-coder, линия
-  foxhound (readmet3xt-lab): DLSS, генерация кадров, меню настроек;
-- fxceless/victory-fork, codec-d/cool_fox, avatarmanz, Belobug, DexNom и все, кого эти проекты
-  перечисляют у себя (см. [docs/README-VIctory-NVIDIA.md](docs/README-VIctory-NVIDIA.md) и
-  историю коммитов).
+- [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and its contributors: the loader,
+  the runtime services, the Direct3D 12 back end, the shader recompiler;
+- [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) by trustno1-coder, on the
+  foxhound line (readmet3xt-lab): DLSS, frame generation, the settings menu;
+- fxceless/victory-fork, codec-d/cool_fox, avatarmanz, Belobug, DexNom and everyone those
+  projects name (see [docs/README-VIctory-NVIDIA.md](docs/README-VIctory-NVIDIA.md) and the
+  commit history).
 
-LinkoArts build добавляет к ним настройки под 8 ГБ, несколько правок раннера, запускатель и
-документацию на русском.
+LinkoArts build adds settings for 8 GB cards, a few changes to the runner, the launcher and the
+documentation.
 
-Лицензия — **GPL-3.0-or-later**, как у VIctory (файл [LICENSE](LICENSE)). Библиотеки NVIDIA
-(DLSS, Streamline) в репозиторий и в архивы не входят: их скачивает скрипт с GitHub самой NVIDIA.
+The license is **GPL-3.0-or-later**, as VIctory's (see [LICENSE](LICENSE)). NVIDIA's libraries
+(DLSS, Streamline) are neither in the repository nor in the archives: a script downloads them
+from NVIDIA's own GitHub.
 
-В этом репозитории нет файлов, кода и материалов игры. Нужна ваша собственная копия.
+This repository contains no files, code or assets of the game. You need your own copy.
