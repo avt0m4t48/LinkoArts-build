@@ -305,7 +305,10 @@ fn start() {
         let worker = move || {
             crate::cores::keep_many_on_fast_cores("victory-list");
             crate::queue::no_drain_here();
+            crate::host::retire_gathering();
             loop {
+                // (Before it may rest: nothing let go waits here for work.)
+                crate::host::retire_gathered();
                 let recording = {
                     let mut ready = held(&READY);
                     loop {

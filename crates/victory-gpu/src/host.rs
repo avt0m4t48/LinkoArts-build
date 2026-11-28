@@ -497,7 +497,58 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
+    let mut item = Some((started, Retired::Resource(object)));
+    // A thread that gathers what it lets go ([`retire_gathering`]) takes the
+    // line's lock once for many.
+    let full = RETIRING.with(|gathered| {
+        let mut gathered = gathered.borrow_mut();
+        let batch = gathered.as_mut()?;
+        batch.push(item.take()?);
+        (batch.len() >= RETIRE_BATCH).then(|| std::mem::replace(batch, Vec::with_capacity(RETIRE_BATCH)))
+    });
+    if item.is_none() && full.is_none() {
+        return;
+    }
+    let mut line = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    line.extend(full.into_iter().flatten());
+    line.extend(item);
+}
+
+/// How many resources a gathering thread lets go before it puts them in the
+/// line.
+const RETIRE_BATCH: usize = 256;
+
+thread_local! {
+    /// The resources this thread let go and has not put in the line yet, if
+    /// it gathers them (local change). The threads that translate lists let
+    /// go what a view slot showed some 100,000 times a frame in a wide view,
+    /// each time under the line's one lock: they stood waiting for it a
+    /// tenth of their time (profile p4). What is gathered keeps the number
+    /// it was let go at, so it is dropped no sooner than before; a little
+    /// later at most, which the line allows for threads that overtake each
+    /// other.
+    static RETIRING: std::cell::RefCell<Option<Vec<(u64, Retired)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// This thread gathers the resources it lets go from now on
+/// (`VICTORY_RETIRE_GATHER=0`: not); it calls [`retire_gathered`] whenever
+/// it may come to rest.
+pub(crate) fn retire_gathering() {
+    if std::env::var_os("VICTORY_RETIRE_GATHER").is_none_or(|v| v != "0") {
+        RETIRING.with(|gathered| *gathered.borrow_mut() = Some(Vec::with_capacity(RETIRE_BATCH)));
+    }
+}
+
+/// Puts in the line what this thread gathered.
+pub(crate) fn retire_gathered() {
+    let batch = RETIRING.with(|gathered| {
+        let mut gathered = gathered.borrow_mut();
+        let batch = gathered.as_mut()?;
+        (!batch.is_empty()).then(|| std::mem::replace(batch, Vec::with_capacity(RETIRE_BATCH)))
+    });
+    if let Some(batch) = batch {
+        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).extend(batch);
+    }
 }
 
 /// How many submissions later than it could (the last one that may use it
@@ -519,15 +570,74 @@ fn bury_lag() -> u64 {
 /// those is dropped a little later than it could be.
 fn bury(finished: u64) {
     let finished = finished.saturating_sub(bury_lag());
-    let done: Vec<(u64, Retired)> = {
+    let began = std::time::Instant::now();
+    let (done, left): (Vec<(u64, Retired)>, usize) = {
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
         let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
         if n == 0 {
             return;
         }
-        retired.drain(..n).collect()
+        let done = retired.drain(..n).collect();
+        (done, retired.len())
     };
+    // Local, 2026-11-28: what the drops cost (in some runs the landing thread spends 50 ms a
+    // frame here, in others 2): the count, the slots' references among them, those that were
+    // the last reference of their resource, and the time taking them out and dropping them.
+    // (Measured so, runs s1 to s6: 82,000 a frame at the dock, all but a few of them slots'
+    // references, none the last reference of its resource; 2 to 7 ms a frame.)
+    let taken = began.elapsed();
+    let n = done.len() as u64;
+    let dropping = std::time::Instant::now();
     drop(done);
+    let dropped = dropping.elapsed().as_micros() as u64;
+    for (slot, value) in [(0, 1), (1, n), (4, taken.as_micros() as u64), (5, dropped), (7, left as u64)] {
+        BURIED[slot].fetch_add(value, Ordering::Relaxed);
+    }
+    BURIED[6].fetch_max(dropped, Ordering::Relaxed);
+}
+
+/// [`bury`] since the last frame-rate line: calls, objects, slots' references among them, last
+/// references of a resource among those, microseconds taking them out of the line and
+/// dropping them, the longest single drop, and the line's length after each call, summed.
+static BURIED: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// Local: microseconds in the swap chain's Present since the last frame-rate line, and the
+/// longest call.
+static PRESENT_US: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// For the frame-rate line: what letting go of retired objects cost, per frame.
+fn log_buried(frames: f64) {
+    let present = [0, 1].map(|i| PRESENT_US[i].swap(0, Ordering::Relaxed));
+    if present[0] > 0 {
+        tracing::info!(
+            "the swap chain's Present per frame (local count): {:.2} ms, the longest {:.1} ms",
+            present[0] as f64 / frames / 1000.0,
+            present[1] as f64 / 1000.0,
+        );
+    }
+    let made = [CHUNKS_MADE[0].swap(0, Ordering::Relaxed), CHUNKS_MADE[1].swap(0, Ordering::Relaxed)];
+    if made[0] > 0 {
+        tracing::info!(
+            "list scratch chunks made anew per frame (none kept of their size; VICTORY_SCRATCH_SPARE_MB keeps more): {:.1}, {:.1} MB",
+            made[0] as f64 / frames,
+            made[1] as f64 / frames / (1 << 20) as f64,
+        );
+    }
+    let b: Vec<u64> = BURIED.iter().map(|b| b.swap(0, Ordering::Relaxed)).collect();
+    if b[0] == 0 {
+        return;
+    }
+    let per = |i: usize| b[i] as f64 / frames;
+    tracing::info!(
+        "retired objects let go per frame (local count): {:.0} in {:.1} calls; {:.2} ms taking them out of the line, {:.2} ms \
+         dropping them, the longest call's drops {:.2} ms; {:.0} left in the line after a call",
+        per(1),
+        per(0),
+        per(4) / 1000.0,
+        per(5) / 1000.0,
+        b[6] as f64 / 1000.0,
+        b[7] as f64 / b[0] as f64,
+    );
 }
 
 /// Objects [`retire`] dropped at once (no submission was running) and
@@ -2312,6 +2422,27 @@ impl<T> Spare<T> {
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 
+/// Local: scratch chunks made anew (none of the size was kept) and their bytes, since the
+/// last frame-rate line.
+static CHUNKS_MADE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Local: the most bytes of spare scratch chunks kept, `VICTORY_SCRATCH_SPARE_MB` (unset: 512 MiB
+/// on a PC of 32 GiB or less, where it was 128; 1 GiB on others, as before). The chunks past it
+/// are freed when their list is reset and made again for the next list that needs one, and
+/// that is what the slow runs on this PC were (2026-11-28): with 128 MiB about one run in seven
+/// made 60 to 90 chunks anew a frame (60 MB), the landing thread then took 35 to 50 ms a frame
+/// to drop what was retired, the submitting thread waited 16 to 30 ms a frame for flights, and
+/// the dock gave 13.8 fps instead of 19.6; a run with 8 MiB (sp8) was so from its start. Lists
+/// landing several at a time give back more than the 128 MiB at once, the next ones find
+/// none, and a slower frame lands still more at a time.
+fn spare_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        let default = if keep_freed() && !crate::residency::limited_host_ram() { SPARE_KEPT } else { 4 * SPARE_MOST };
+        std::env::var("VICTORY_SCRATCH_SPARE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(default, |mb| mb.min(8192) << 20)
+    })
+}
+
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
     if scratch_pool()
@@ -2324,6 +2455,8 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
     }
     let (buffer, data) = host.upload_buffer(size)?;
     name(&buffer, || "list scratch".into());
+    CHUNKS_MADE[0].fetch_add(1, Ordering::Relaxed);
+    CHUNKS_MADE[1].fetch_add(size, Ordering::Relaxed);
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
     Some(Chunk {
@@ -2344,12 +2477,7 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
             let back = if scratch_pool() {
-                let limit = if keep_freed() && !crate::residency::limited_host_ram() {
-                    SPARE_KEPT
-                } else {
-                    SPARE_MOST
-                };
-                spare.give(chunk, size, limit)
+                spare.give(chunk, size, spare_most())
             } else {
                 Some(chunk)
             };
@@ -2395,6 +2523,13 @@ pub(crate) static SPARE_TRIMMED: std::sync::atomic::AtomicU64 = std::sync::atomi
 
 /// Drops spare scratch chunks kept idle when host memory is pressured.
 fn trim_spare_chunks() {
+    // Local: not unless asked (`VICTORY_SCRATCH_TRIM=1`). The lists of the next frames take the
+    // same chunks again, so what a trim frees is made anew within the second, and making
+    // them is what slows a run ([`spare_most`]).
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_TRIM").is_some_and(|v| v == "1")) {
+        return;
+    }
     let freed: Vec<(Chunk, u64)> = {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         if spare.kept.is_empty() {
@@ -2588,6 +2723,10 @@ fn rehash_runs() -> bool {
 /// hashed, and compare passes after the lists.
 static CARD_PASSES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// Local count, since the last frame-rate line: the 64 KiB pieces the compare
+/// passes after the lists read on the card.
+static COMPARED_PIECES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Whether what shaders wrote to copies in the card's memory is merged
 /// into title memory on several threads (`VICTORY_WIDE_MERGE=1`; off by
 /// default). The pieces the card's compare found differing come down in
@@ -2710,6 +2849,17 @@ struct Deferred {
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
+    /// Local: constants taken at their place behind a copy (`HostList::place_constants`): the
+    /// place of that copy among `copies`, the source and bytes, and the buffer that holds them.
+    placed_constants: Vec<(usize, usize, usize, ID3D12Resource)>,
+    /// Local: the places among `copies` of the copies done at their place in the list
+    /// (`Step::Placed`), for `HostList::place_constants`, which is asked for every constant
+    /// buffer of every table: looking through all the steps each time took 9 % of the running
+    /// samples of a profile of the heavy view.
+    placed_at: Vec<usize>,
+    /// Local: the list has run on the card since it recorded them (its flight landed), so their
+    /// buffers are in the state it left them in and can be used again.
+    placed_ran: bool,
     /// Textures whose contents the list brings up to date.
     textures: std::collections::HashSet<usize>,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
@@ -2756,6 +2906,11 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        // (Only of a list that ran: one that was reset without running left its buffers in
+        // whatever state they had, and those are let go.)
+        if self.placed_ran && !self.placed_constants.is_empty() {
+            place::give_back_constants(std::mem::take(&mut self.placed_constants).into_iter().map(|c| c.3));
+        }
         give_chunks(std::mem::take(&mut self.plane_uploads));
         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
@@ -3249,7 +3404,11 @@ fn fill_is_titles(src: usize, len: usize) -> bool {
     const SMALL: usize = 64 << 10;
     static ON: OnceLock<bool> = OnceLock::new();
     let on = *ON.get_or_init(|| std::env::var_os("VICTORY_FILL_TITLE").is_some_and(|v| v == "1"));
-    on && len <= SMALL && (crate::watch::written_since_taken(src, len) || !crate::watch::landed_lately(src, len, 600))
+    // (Local: the same two questions the other way round. The second takes the guards' lock, which
+    // the title's write faults and the refreshing threads hold; the first takes none, and answers
+    // for nearly every one of some 11,000 fills a frame. The submitting thread stood 11 % of its
+    // time waiting for that lock: profile p8, 2026-11-28.)
+    on && len <= SMALL && (!crate::watch::landed_lately(src, len, 600) || crate::watch::written_since_taken(src, len))
 }
 
 /// Diagnostics: the waits for flights, by what waited, why it was not done
@@ -3725,6 +3884,41 @@ pub(crate) fn settle_for_fence() {
     settle_now(WHY_FENCE);
 }
 
+/// Local: landings of flights so far ([`slots_after_landings`]).
+static LANDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Local, 2026-11-28 (`VICTORY_SLOTS_SHORT_WAIT=0`: as before). For a draw that found no run
+/// of free dynamic descriptor slots: `ask` again each time a flight has landed (its lists give
+/// their slots back then), and only if that does not help, or the relay's second stage is
+/// off, after every flight has (`settle_for_fence`, as before, which holds the submission
+/// lock while it waits). The heavy views of the walk from the dock fill the 262,144 slots a
+/// host heap of 1,000,000 views leaves for them (2,500 to 31,000 free in a thousand short
+/// runs when a table of 8 to 258 was refused), and in the slow runs there the wait for
+/// everything in the air came 1.6 times a frame, 37 ms of an 84 ms frame.
+pub(crate) fn slots_after_landings<T>(mut ask: impl FnMut() -> Option<T>) -> Option<T> {
+    static SHORT: OnceLock<bool> = OnceLock::new();
+    if late() && relay_exact() && *SHORT.get_or_init(|| std::env::var_os("VICTORY_SLOTS_SHORT_WAIT").is_none_or(|v| v != "0")) {
+        for _ in 0..48 {
+            let before = LANDINGS.load(Ordering::Acquire);
+            if line().line.is_empty() {
+                break;
+            }
+            relay_wait(WHY_FENCE, |line| LANDINGS.load(Ordering::Acquire) != before || line.line.is_empty());
+            if let Some(found) = ask() {
+                SLOT_WAITS[0].fetch_add(1, Ordering::Relaxed);
+                return Some(found);
+            }
+        }
+    }
+    SLOT_WAITS[1].fetch_add(1, Ordering::Relaxed);
+    settle_for_fence();
+    ask()
+}
+
+/// Local: draws that got their slots after a landing or a few, and those that waited for every
+/// flight, since the last frame-rate line.
+static SLOT_WAITS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
 fn land() {
@@ -3733,6 +3927,33 @@ fn land() {
         let n = line.landed.len().saturating_sub(bury_lag() as usize);
         line.landed.drain(..n).collect()
     };
+    if landed.is_empty() {
+        return;
+    }
+    let mut landed = landed;
+    if recycle_aside() {
+        static ASIDE: OnceLock<Option<std::sync::mpsc::Sender<Landed>>> = OnceLock::new();
+        let sender = ASIDE.get_or_init(|| {
+            let (sender, taken) = std::sync::mpsc::channel::<Landed>();
+            std::thread::Builder::new()
+                .name("victory-recycle".into())
+                .spawn(move || {
+                    for Landed(landed) in taken {
+                        for (lists, order) in landed {
+                            crate::list::recycle(lists, &order);
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        });
+        if let Some(sender) = sender {
+            match sender.send(Landed(landed)) {
+                Ok(()) => return,
+                Err(back) => landed = back.0.0,
+            }
+        }
+    }
     for (lists, order) in landed {
         crate::list::recycle(lists, &order);
     }
@@ -3780,6 +4001,22 @@ unsafe fn wait_host_fence(fence: &ID3D12Fence, target: u64, event: HANDLE, conte
         ));
     }
 }
+
+/// Local, 2026-11-28, an experiment (`VICTORY_RECYCLE_ASIDE=1`; off unless set): the host
+/// lists of landed flights are reset and given back by a thread of their own instead of the
+/// submitting thread, which spent 2.3 to 2.7 ms a frame at it ("after the sending" in the
+/// preparing line; the allocators' resets are the driver's time) and is what a frame waits
+/// for. The lists have run and landed and waited the bury lag: nothing names them.
+fn recycle_aside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RECYCLE_ASIDE").is_some_and(|v| v == "1"))
+}
+
+/// Landed flights' host lists on their way to the thread that resets them.
+struct Landed(Vec<(Vec<crate::list::Detached>, Vec<usize>)>);
+// SAFETY: host lists that have run and landed, named by nothing else; D3D12 objects are
+// free-threaded.
+unsafe impl Send for Landed {}
 
 /// The thread that settles the flights once the card has run them all
 /// ([`late`]): without it a bottom-of-pipe write would reach the title only
@@ -4168,6 +4405,23 @@ fn late_line(frames: f64) {
         }
     }
     crate::land::log(frames);
+    log_buried(frames);
+    let slot_waits = [SLOT_WAITS[0].swap(0, Ordering::Relaxed), SLOT_WAITS[1].swap(0, Ordering::Relaxed)];
+    if slot_waits != [0, 0] {
+        tracing::info!(
+            "draws that waited for dynamic descriptor slots, per frame (local count): {:.2} got them after a landing or a few \
+             (VICTORY_SLOTS_SHORT_WAIT), {:.2} waited for every flight",
+            slot_waits[0] as f64 / frames,
+            slot_waits[1] as f64 / frames,
+        );
+    }
+    let placed_constants = place::PLACED_CONSTANTS.swap(0, Ordering::Relaxed);
+    if placed_constants > 0 {
+        tracing::info!(
+            "constant buffers read at their place behind a copy in the same list, per frame (VICTORY_PLACED_CONSTANTS, local): {:.2}",
+            placed_constants as f64 / frames
+        );
+    }
     if place::on() {
         let t: Vec<f64> = place::STATS.iter().map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         tracing::info!(
@@ -5017,6 +5271,7 @@ impl Host {
                         // changed there is the next declared range's to land.)
                         card_pass(list, &r.span, size as u32, r.at, if flown && !r.picked { 2 } else { 1 });
                         CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                        COMPARED_PIECES.fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
                     }
                     list.Close()?;
                     list.cast()
@@ -5452,6 +5707,7 @@ impl Host {
                     }
                     for detached in &mut flight.lists {
                         detached.release_tables();
+                        detached.host().constants_ran();
                     }
                     landed.push((flight.lists, flight.order));
                     crate::land::spent(crate::land::stat::READ_BACKS, telling)
@@ -5507,6 +5763,7 @@ impl Host {
             // by the helper thread (they take locks a waiter may hold).
             *poke = true;
         }
+        LANDINGS.fetch_add(1, Ordering::Release);
         LINE_MOVED.notify_all();
         LINE_LANDED.notify_all();
     }
@@ -6250,6 +6507,7 @@ impl Host {
         // lists that may read them run.
         crate::descriptor::make_waiting();
         split.part(15);
+
         let prepared = std::time::Instant::now();
         stage.next("submit: sending");
         // When it runs on the card, for the timeline.
@@ -8310,6 +8568,27 @@ static SPLIT: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::A
 /// those known to copy nothing, and those done on several threads.
 static FLUSHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Local count, every build, since the frame line took it: in the refreshes in
+/// front of a submission's steps, the submitting thread's nanoseconds before
+/// the work is spread (what is known to copy nothing left out, the askings)
+/// and while it is spread over the threads; and the textures among it.
+static FRONT_NS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Adds the time since it was made to [`FRONT_NS`]'s second number when it
+/// goes.
+struct Spread(std::time::Instant);
+
+impl Drop for Spread {
+    fn drop(&mut self) {
+        FRONT_NS[1].fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+/// With `VICTORY_GUARD_AHEAD` (local), since the last line of it: nanoseconds
+/// the flushing thread asked the guards ahead of the copying threads, the
+/// answers it got, and the refreshes it looked at for them.
+static GUARDS_AHEAD: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 /// Since the last frame-rate line, nanoseconds of the submitting thread
 /// around its submissions ([`Host::send_late`]): after one is sent, its
 /// flight noted in the line, what settled meanwhile and the landed lists
@@ -8372,6 +8651,43 @@ fn submit_split_line(frames: f64) {
     let all: f64 = [0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15].iter().map(|&i| ms[i]).sum();
     if all + after <= 0.0 {
         return;
+    }
+    let r: [f64; 5] = std::array::from_fn(|i| crate::shadow::REFRESH_NS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    let front: [f64; 3] = std::array::from_fn(|i| FRONT_NS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    tracing::info!(
+        "refreshes of copies per frame (local count): on all threads {:.2} ms asking what was written and {:.2} ms copying it, in \
+         {:.0} refreshes ({:.0} of guarded view memory), {:.1} MB; in front of the steps the submitting thread took {:.2} ms \
+         before the work was spread and {:.2} ms while it was, {:.1} textures among it",
+        r[0] / 1e6,
+        r[1] / 1e6,
+        r[2],
+        r[3],
+        r[4] / 1048576.0,
+        front[0] / 1e6,
+        front[1] / 1e6,
+        front[2]
+    );
+    let told = crate::watch::beside_told();
+    tracing::info!(
+        "blocks of view memory the guards told as written, since the start (local count): {}, of them {} made read-only again by \
+         that asking, {} left open (resting after a write, or not ours), {} read-only by another view and not clean; {} by the \
+         parts bytes were put in beside the guard, {} parts of 4 KiB (VICTORY_BESIDE_PARTS)",
+        told[2],
+        told[3],
+        told[4],
+        told[5],
+        told[0],
+        told[1]
+    );
+    let g: [f64; 3] = std::array::from_fn(|i| GUARDS_AHEAD[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if g[2] > 0.0 {
+        tracing::info!(
+            "the guards asked ahead of the copying threads, per frame (VICTORY_GUARD_AHEAD, local): {:.2} ms for {:.0} answers \
+             of {:.0} refreshes not known to copy nothing",
+            g[0] / 1e6,
+            g[1],
+            g[2]
+        );
     }
     tracing::info!(
         "preparing per frame, the submitting thread: {all:.1} ms in its submissions: {:.1} asking the write watch ({:.1} of them \
@@ -8889,6 +9205,106 @@ impl Batch {
         SPLIT[10].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Whether what a flush refreshes of guarded view memory is asked about
+    /// by the flushing thread alone, ahead of the threads that copy
+    /// (`VICTORY_GUARD_AHEAD=1`, a local experiment; off unless asked for).
+    ///
+    /// Each copy's refresh asked the guards for itself (`watch::writes`), on
+    /// five threads at a time, and the guards have one lock, held while
+    /// protections are changed: of 3,289 looks at a refresh on those threads
+    /// 1,804 were waits for that lock and 218 copying (profile p8,
+    /// 2026-11-28, the dock). Asked one after another by one thread, none of
+    /// ours waits for another; the threads copy what the answers name.
+    fn guards_ahead() -> bool {
+        Self::guards_asked() == 1
+    }
+
+    /// `VICTORY_GUARD_AHEAD`: 0 (not given), 1 ([`Batch::guards_ahead`]), or
+    /// 2: in the refreshes in front of a submission's steps one thread asks
+    /// the guards for all its guarded copies, one after another, while the
+    /// others refresh the textures and the copies the kernel watches; the
+    /// guarded copies are copied last, each from its answer.
+    ///
+    /// Why 2: asked ahead by the submitting thread (1) the askings took 2.5 ms
+    /// a frame where they had taken 8 of all threads' time, but the submitting
+    /// thread stood for them, and the frame was no shorter (runs g1, g3).
+    fn guards_asked() -> u8 {
+        static ASKED: OnceLock<u8> = OnceLock::new();
+        *ASKED.get_or_init(|| {
+            if !crate::watch::light() {
+                return 0;
+            }
+            match std::env::var("VICTORY_GUARD_AHEAD").as_deref().map(str::trim) {
+                Ok("1") => 1,
+                Ok("2") => 2,
+                _ => 0,
+            }
+        })
+    }
+
+    /// Of `spans`, those not known to copy nothing, in their order: looked
+    /// at on several threads if they are many.
+    fn not_known(
+        spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    ) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+        const FEW: usize = 256;
+        let all = spans.len();
+        let spans = if all > FEW {
+            let spans = std::sync::Arc::new(spans);
+            let keep = std::sync::Arc::new(Mutex::new(Vec::new()));
+            {
+                let (spans, keep) = (spans.clone(), keep.clone());
+                crate::shadow::wide_each(all, move |i| {
+                    let (shadow, from, to) = &spans[i];
+                    if !shadow.nothing_new(*from, *to - *from) {
+                        keep.lock().unwrap_or_else(|e| e.into_inner()).push(i);
+                    }
+                });
+            }
+            let mut keep = std::mem::take(&mut *keep.lock().unwrap_or_else(|e| e.into_inner()));
+            keep.sort_unstable();
+            keep.into_iter().map(|i| spans[i].clone()).collect()
+        } else {
+            let mut spans = spans;
+            spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
+            spans
+        };
+        FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
+        spans
+    }
+
+    /// With [`Batch::guards_ahead`]: of `spans`, those not known to copy
+    /// nothing, in their order (looked at on several threads if they are
+    /// many), and for each the guards' answer where it is theirs to give
+    /// ([`crate::shadow::Shadow::ask_ahead`]), asked here one by one.
+    #[allow(clippy::type_complexity)]
+    fn asked_ahead(
+        spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    ) -> (Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>, Vec<Option<(u64, Vec<(usize, u64)>)>>) {
+        let spans = Self::not_known(spans);
+        let started = std::time::Instant::now();
+        let answers: Vec<_> = spans.iter().map(|(shadow, from, to)| shadow.ask_ahead(*from, *to - *from)).collect();
+        GUARDS_AHEAD[0].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        GUARDS_AHEAD[1].fetch_add(answers.iter().filter(|a| a.is_some()).count() as u64, Ordering::Relaxed);
+        GUARDS_AHEAD[2].fetch_add(spans.len() as u64, Ordering::Relaxed);
+        (spans, answers)
+    }
+
+    /// [`Batch::update`] with the guards' answer asked ahead, if there is one.
+    fn update_asked(shadow: &crate::shadow::Shadow, from: usize, to: usize, answer: &Option<(u64, Vec<(usize, u64)>)>) {
+        let Some((now, written)) = answer else {
+            return Self::update(shadow, from, to);
+        };
+        let started = std::time::Instant::now();
+        let _one = crate::timeline::span("a copy's refresh");
+        let copied = shadow.update_asked(from, to - from, *now, written);
+        let us = started.elapsed().as_micros() as u64;
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::range(from, to - from, us, 0);
+        PREPARING[0].fetch_add(us, Ordering::Relaxed);
+        PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
+    }
+
     /// Brings `[from, to)` of a copy up to date, timed.
     fn update(shadow: &crate::shadow::Shadow, from: usize, to: usize) {
         let started = std::time::Instant::now();
@@ -8962,18 +9378,88 @@ impl Batch {
         // many: then beside the others.
         const FEW: usize = 256;
         let mut spans = spans;
-        let many = spans.len() > FEW;
-        if !many {
+        if Self::guards_asked() == 2 {
+            let spans = Self::not_known(spans);
+            if spans.len() > 1 {
+                let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect();
+                crate::watch::ask_ahead(&ranges);
+            }
+            let asked = spans.len() > 1;
+            FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
+            let (guarded, plain): (Vec<_>, Vec<_>) = spans.into_iter().partition(|(shadow, ..)| shadow.asks_guards());
+            let answers: Vec<OnceLock<Option<(u64, Vec<(usize, u64)>)>>> = guarded.iter().map(|_| OnceLock::new()).collect();
+            // One job asks for all the guarded copies; then the textures (the
+            // longer pieces), the other copies, and the guarded ones last.
+            let chain = usize::from(!guarded.is_empty());
+            let (textures, plains) = (due.len(), plain.len());
+            FRONT_NS[0].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            FRONT_NS[2].fetch_add(due.len() as u64, Ordering::Relaxed);
+            let spreading = std::time::Instant::now();
+            crate::shadow::wide_each(chain + textures + plains + guarded.len(), move |i| {
+                if i < chain {
+                    let asking = std::time::Instant::now();
+                    for (answer, (shadow, from, to)) in answers.iter().zip(&guarded) {
+                        let _ = answer.set(shadow.ask_ahead(*from, *to - *from));
+                    }
+                    GUARDS_AHEAD[0].fetch_add(asking.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    GUARDS_AHEAD[1].fetch_add(answers.iter().filter(|a| a.get().is_some_and(Option::is_some)).count() as u64, Ordering::Relaxed);
+                    GUARDS_AHEAD[2].fetch_add((guarded.len() + plains) as u64, Ordering::Relaxed);
+                    return;
+                }
+                let i = i - chain;
+                if i < textures {
+                    due[i].refresh();
+                    return;
+                }
+                let i = i - textures;
+                if let Some((shadow, from, to)) = plain.get(i) {
+                    Self::update(shadow, *from, *to);
+                    return;
+                }
+                let k = i - plains;
+                let (shadow, from, to) = &guarded[k];
+                // (The asking job goes through them in this order.)
+                let answer = loop {
+                    if let Some(answer) = answers[k].get() {
+                        break answer;
+                    }
+                    std::thread::yield_now();
+                };
+                Self::update_asked(shadow, *from, *to, answer);
+            });
+            FRONT_NS[1].fetch_add(spreading.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if asked {
+                crate::watch::ask_ahead_done();
+            }
+            // The time counted is the time it took, not the threads' sum.
+            let took = started.elapsed().as_micros() as u64;
+            let summed = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed)).iter().zip(before).map(|(now, was)| now.saturating_sub(was)).collect::<Vec<_>>();
+            PREPARING[2].fetch_sub(summed[1], Ordering::Relaxed);
+            PREPARING[0].fetch_sub(summed[0], Ordering::Relaxed);
+            PREPARING[0].fetch_add(took, Ordering::Relaxed);
+            SPLIT[6].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            return;
+        }
+        let guards_ahead = Self::guards_ahead();
+        let many = !guards_ahead && spans.len() > FEW;
+        if !many && !guards_ahead {
             let all = spans.len();
             spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
         }
+        // (With the guards asked ahead: what is known to copy nothing is
+        // left out first, on the threads if it is much.)
+        let (spans, answers) = if guards_ahead { Self::asked_ahead(spans) } else { (spans, Vec::new()) };
         let ahead = spans.len() > 1;
         if ahead {
             let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect();
             crate::watch::ask_ahead(&ranges);
         }
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
+        FRONT_NS[0].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        FRONT_NS[2].fetch_add(due.len() as u64, Ordering::Relaxed);
+        let spreading = std::time::Instant::now();
+        let _spread = Spread(spreading);
         crate::shadow::wide_each(spans.len() + due.len(), move |i| {
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
@@ -8985,7 +9471,10 @@ impl Batch {
                 FLUSHES[2].fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            Self::update(shadow, *from, *to);
+            match answers.get(i) {
+                Some(answer) => Self::update_asked(shadow, *from, *to, answer),
+                None => Self::update(shadow, *from, *to),
+            }
         });
         if ahead {
             crate::watch::ask_ahead_done();
@@ -9136,13 +9625,18 @@ impl Batch {
             if light {
                 // A number to a free thread, not a job to each copy.
                 let refreshes = std::mem::take(&mut self.refreshes);
+                let guards_ahead = Self::guards_ahead();
+                let (refreshes, answers) = if guards_ahead { Self::asked_ahead(refreshes) } else { (refreshes, Vec::new()) };
                 crate::shadow::wide_each(refreshes.len(), move |i| {
                     let (shadow, from, to) = &refreshes[i];
-                    if refreshes.len() > FEW && shadow.nothing_new(*from, *to - *from) {
+                    if !guards_ahead && refreshes.len() > FEW && shadow.nothing_new(*from, *to - *from) {
                         FLUSHES[2].fetch_add(1, Ordering::Relaxed);
                         return;
                     }
-                    Self::update(shadow, *from, *to);
+                    match answers.get(i) {
+                        Some(answer) => Self::update_asked(shadow, *from, *to, answer),
+                        None => Self::update(shadow, *from, *to),
+                    }
                 });
             } else {
                 let jobs: Vec<Box<dyn FnOnce() + Send>> = self
@@ -9808,12 +10302,15 @@ impl Meter {
         {
             let [passes, pieces, compares] = [0, 1, 2].map(|i| CARD_PASSES[i].swap(0, Ordering::Relaxed) as f64 / frames);
             let wc_left = crate::shadow::WC_LEFT.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+            let compared = COMPARED_PIECES.swap(0, Ordering::Relaxed) as f64 / frames;
             if passes + compares + wc_left > 0.0 {
                 tracing::info!(
                     "our passes over copies in the card's memory per frame: {passes:.0} hash passes over {pieces:.0} pieces after \
-                     ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes; \
+                     ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes over \
+                     {compared:.0} pieces, {:.0} MB read on the card (local count); \
                      {wc_left:.1} MB declared written in write-combined memory left on the card (VICTORY_WC_NO_BACK)",
-                    if rehash_runs() { "on" } else { "off" }
+                    if rehash_runs() { "on" } else { "off" },
+                    compared * 65536.0 / 1048576.0
                 );
             }
         }
@@ -10513,7 +11010,12 @@ impl Host {
                 },
             );
             let called = crate::streamline::present_called(&presenting);
+            // (Local: how long the call takes, for the frame-rate lines.)
+            let presented = std::time::Instant::now();
             let shown = p.swap_chain.Present(0, if p.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) });
+            let took = presented.elapsed().as_micros() as u64;
+            PRESENT_US[0].fetch_add(took, Ordering::Relaxed);
+            PRESENT_US[1].fetch_max(took, Ordering::Relaxed);
             if shown.is_err() && p.presents_tearing {
                 // A white window on an RTX 5070 at 1440p (2026-11-28): presents that may tear
                 // were not shown. The rest of the run presents at the next refresh.
@@ -10543,7 +11045,8 @@ impl Host {
     /// down; nothing presents afterwards).
     pub(crate) fn drop_presenter(&self) {
         settle_now(WHY_SYNC);
-        *self.presenter.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        *presenter = None;
     }
 
     fn presenter(

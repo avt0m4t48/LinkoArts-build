@@ -311,6 +311,31 @@ pub(crate) fn card_room_kept() -> u64 {
     if !card_room_kept_on() || !cards() {
         return 0;
     }
+    buffers_room_kept() + window_room_kept()
+}
+
+/// Local, 2026-11-28: whether the texture queue also leaves free what the windows on the card
+/// ([`window_card_most`]) do not hold yet, and a window goes there up to 97 hundredths of the
+/// budget instead of 80 (`VICTORY_CARD_ROOM_FOR_WINDOWS=0`: not, as before). Without it the
+/// windows made while the world loads go to the card and none later: the textures fill the
+/// card past the 80 hundredths within a minute (6.4 to 6.8 GB of 7.0 on an 8 GB card), the
+/// windows of the place the player then goes to stay in the PC's memory and are read over the
+/// bus, and the windows of the place left are let go by the sweep.
+fn window_room_kept_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ROOM_FOR_WINDOWS").is_none_or(|v| v != "0"))
+}
+
+/// The bytes of the card's memory kept for windows not on the card yet ([`window_room_kept_on`]).
+fn window_room_kept() -> u64 {
+    if !window_room_kept_on() {
+        return 0;
+    }
+    window_card_most().saturating_sub(WINDOW_CARD_BYTES.load(Ordering::Relaxed))
+}
+
+/// [`card_room_kept`]'s part for title buffers.
+fn buffers_room_kept() -> u64 {
     // Not more than such copies came to in any session, whatever they may
     // come to: on a card of 24 GB a quarter of its budget was kept for them,
     // 5 GB that never came (941 MB in 97 copies after fifteen minutes), and
@@ -602,9 +627,16 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
+    // (Up to 97 hundredths where the texture queue kept the windows' room, as for title buffers.)
+    let hundredths = if window_room_kept_on() && card_room_kept_on() { 97 } else { 80 };
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
+        && used + size > budget / 100 * hundredths
     {
+        static REFUSED: AtomicU64 = AtomicU64::new(0);
+        let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n.is_power_of_two() {
+            tracing::info!(n, used_mb = used >> 20, budget_mb = budget >> 20, on_card_mb = WINDOW_CARD_BYTES.load(Ordering::Relaxed) >> 20, "a window stays in the PC's memory: the card has no room (local count)");
+        }
         return None;
     }
     if WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
@@ -1375,6 +1407,12 @@ fn give_back(v: Vec<u8>) {
     drop(pool);
     drop(gone);
 }
+
+/// Local count, every build, since the frame line took it: in the refreshes
+/// of copies that ask for themselves, on all threads, nanoseconds asking
+/// what was written and nanoseconds copying it; those refreshes, those of
+/// them of guarded view memory, and the bytes they copied.
+pub(crate) static REFRESH_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 const NOT_WATCHED: u8 = 2;
 /// Watched, not by the kernel but by the guards, when last asked about.
@@ -4180,6 +4218,57 @@ impl Shadow {
         self.update_free(from, to)
     }
 
+    /// Whether its refreshes ask the guards (view memory, when last asked).
+    pub(crate) fn asks_guards(&self) -> bool {
+        self.place.is_none() && self.watched.load(Ordering::Relaxed) == GUARDED
+    }
+
+    /// What [`Shadow::update`] of `[address, address + len)` would ask the
+    /// guards, asked now by the calling thread (`VICTORY_GUARD_AHEAD`, local
+    /// experiment): the answer of `crate::watch::writes` for the range, for
+    /// [`Shadow::update_asked`]. `None`: the update asks for itself (not
+    /// guarded view memory, in place, or shaders are writing in the range).
+    pub(crate) fn ask_ahead(&self, address: usize, len: usize) -> Option<(u64, Vec<(usize, u64)>)> {
+        if self.place.is_some() || self.watched.load(Ordering::Relaxed) != GUARDED {
+            return None;
+        }
+        let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+        let (from, to) = (address.max(start), (address + len).min(end));
+        if from >= to {
+            return None;
+        }
+        if self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from) {
+            return None;
+        }
+        crate::watch::writes(from, to, true)
+    }
+
+    /// [`Shadow::update`] of `[address, address + len)` with the answer
+    /// [`Shadow::ask_ahead`] got for the same range a moment ago: what it
+    /// names is copied, and nothing is asked. A write of the title's after
+    /// that asking is told by the next, as one after an update's own asking.
+    pub(crate) fn update_asked(&self, address: usize, len: usize, now: u64, written: &[(usize, u64)]) -> usize {
+        let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+        let (from, to) = (address.max(start), (address + len).min(end));
+        if from >= to {
+            return 0;
+        }
+        // Shaders were given a range of it since: around what they write, as
+        // without the answer.
+        if self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from) {
+            return self.update(address, len);
+        }
+        let copied = self.copy_stale(from, to, now, written);
+        self.refresh_check(from, to);
+        #[cfg(feature = "diagnostics")]
+        {
+            use crate::copystat::{C, add};
+            add(C::Checked, (to - from) as u64);
+            add(C::Unchanged, (to - from).saturating_sub(copied) as u64);
+        }
+        copied
+    }
+
     /// Whether [`Shadow::update`] of `[address, address + len)` would copy
     /// nothing, and knows it without asking anything
     /// (`crate::watch::nothing_new`). `false` if it would have to ask.
@@ -4221,11 +4310,18 @@ impl Shadow {
     /// shader writes.
     fn update_free(&self, from: usize, to: usize) -> usize {
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
+            let asking = std::time::Instant::now();
             if let Some((now, written)) = crate::watch::writes(from, to, true) {
+                let copying = std::time::Instant::now();
                 // (A range whose blocks rest after a write has no guard now.)
                 let guarded = crate::watch::guarded(from, to) || self.watched.load(Ordering::Relaxed) == GUARDED;
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
                 let copied = self.copy_stale(from, to, now, &written);
+                REFRESH_NS[0].fetch_add((copying - asking).as_nanos() as u64, Ordering::Relaxed);
+                REFRESH_NS[1].fetch_add(copying.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                REFRESH_NS[2].fetch_add(1, Ordering::Relaxed);
+                REFRESH_NS[3].fetch_add(u64::from(guarded), Ordering::Relaxed);
+                REFRESH_NS[4].fetch_add(copied as u64, Ordering::Relaxed);
                 self.refresh_check(from, to);
                 #[cfg(feature = "diagnostics")]
                 {

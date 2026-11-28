@@ -50,6 +50,26 @@ const MOST: usize = 8 << 20;
 /// out of a host copy, and texture copies out of one.
 pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Local: constant buffers taken at their place behind such a copy (`HostList::place_constants`),
+/// since the last frame-rate line.
+pub(super) static PLACED_CONSTANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The bytes of a buffer for constants taken at their place ([`HostList::place_constants`]).
+const CONSTANTS_BUFFER: u64 = 1 << 16;
+
+/// Such buffers no list holds any more, each left readable as constants.
+static CONSTANT_BUFFERS: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
+
+/// A list is reset: the buffers its constants at their place were in are kept for the next.
+pub(super) fn give_back_constants(buffers: impl Iterator<Item = ID3D12Resource>) {
+    let mut pool = CONSTANT_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+    for buffer in buffers {
+        if pool.len() < 96 {
+            pool.push(buffer);
+        }
+    }
+}
+
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
     pub(super) dst: usize,
@@ -256,9 +276,96 @@ impl HostList {
             shadow: to,
             from: scratch.map(|s| s.2 as usize),
         }));
+        let at = deferred.copies.len() - 1;
+        deferred.placed_at.push(at);
         deferred.title_written();
         self.changed_something();
         true
+    }
+
+    /// Local, 2026-11-28 (`VICTORY_PLACED_CONSTANTS=1`; off unless set: an experiment). For a
+    /// table's constant buffer of `[src, src + len)`: if a copy at its place earlier in this
+    /// list wrote all of it, a buffer on the card that takes those bytes out of the
+    /// destination's host copy here, behind the copy, readable as constants, and its address.
+    ///
+    /// Without it the constants are a fill of upload memory done when the list is submitted,
+    /// from title memory, which holds the copy's bytes only once the flights before it have
+    /// landed; and done on the card in front of the lists (`card_steps`) the fill would read
+    /// the destination before the copy writes it. So the plan refuses the whole submission
+    /// ("a copy at its place in a list writes what it reads ...") and it stands until the
+    /// flights have landed: in the heavy views of the walk from the dock that was once a frame
+    /// in some runs, 30 ms of a 76 ms frame. What it was each time: a copy of 32, 240 or 560
+    /// bytes out of what shaders wrote, and two or three fills of exactly its destination
+    /// right behind it in the same list (so `cut_for` cannot cut between them).
+    pub(crate) fn place_constants(&self, src: usize, len: usize) -> Option<(ID3D12Resource, u64)> {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !on() || !*ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_CONSTANTS").is_some_and(|v| v == "1")) {
+            return None;
+        }
+        // The last copy at its place that wrote all of it; nothing if a later one wrote a part.
+        let (at, shadow) = {
+            let deferred = self.deferred();
+            if deferred.placed_at.is_empty() {
+                return None;
+            }
+            let (at, placed) = deferred.placed_at.iter().rev().find_map(|&i| match deferred.copies.get(i) {
+                Some(Step::Placed(p)) if p.dst < src + len && src < p.dst + p.len => Some((i, p)),
+                _ => None,
+            })?;
+            if !(placed.dst <= src && src + len <= placed.dst + placed.len) {
+                return None;
+            }
+            // (Taken once for each copy: two or three slots read the same bytes.)
+            if let Some((.., buffer)) = deferred.placed_constants.iter().find(|c| (c.0, c.1, c.2) == (at, src, len)) {
+                PLACED_CONSTANTS.fetch_add(1, Ordering::Relaxed);
+                // SAFETY: a live buffer.
+                return Some((buffer.clone(), unsafe { buffer.GetGPUVirtualAddress() }));
+            }
+            (at, placed.shadow.clone())
+        };
+        let host = host()?;
+        if len > CONSTANTS_BUFFER as usize {
+            return None;
+        }
+        // A buffer used before (left readable as constants by the list that had it, which has
+        // run and been reset since), or a new one: three were made and let go every frame, and
+        // the landing thread's drops took 5 ms a frame instead of 2.
+        let readable = D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        let pooled = CONSTANT_BUFFERS.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let again = pooled.is_some();
+        let between = match pooled {
+            Some(buffer) => buffer,
+            None => {
+                let buffer = host.uav_buffer(CONSTANTS_BUFFER)?;
+                name(&buffer, || "constants behind a copy at its place".into());
+                buffer
+            }
+        };
+        // SAFETY: an open list; live buffers (the list's steps hold `between` and the copy until
+        // it is reset), the range inside the destination's host copy.
+        unsafe {
+            wait_for_all(host, &self.list);
+            if again {
+                self.list.ResourceBarrier(&[transition(&between, readable, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            }
+            self.list.CopyBufferRegion(&between, 0, &shadow.buffer, shadow.offset(src as u64), len as u64);
+            self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, readable)]);
+            wait_for_all(host, &self.list);
+        }
+        PLACED_CONSTANTS.fetch_add(1, Ordering::Relaxed);
+        self.deferred().placed_constants.push((at, src, len, between.clone()));
+        self.changed_something();
+        // SAFETY: a live buffer.
+        let gpu = unsafe { between.GetGPUVirtualAddress() };
+        Some((between, gpu))
+    }
+
+    /// The list has run on the card (its flight landed): see `Deferred::placed_ran`.
+    pub(crate) fn constants_ran(&self) {
+        let mut deferred = self.deferred();
+        if !deferred.placed_constants.is_empty() {
+            deferred.placed_ran = true;
+        }
     }
 
     /// For a copy of `[src, src + len)` into a texture: a buffer (readable by

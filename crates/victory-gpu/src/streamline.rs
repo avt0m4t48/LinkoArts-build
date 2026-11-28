@@ -931,17 +931,17 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
             && functions.pcl_set_marker.is_some();
         if have {
             if let Some(reflex) = functions.reflex_set_options {
-                let options = abi::ReflexOptions {
-                    base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
-                    mode: abi::REFLEX_LOW_LATENCY,
-                    frame_limit_us: 0,
-                    use_markers_to_optimize: false,
-                    virtual_key: 0,
-                    id_thread: 0,
-                };
-                // SAFETY: filled options.
-                let code = unsafe { reflex(&options) };
-                tracing::info!(code, result = abi::result_name(code), "Streamline: Reflex low latency on (needed by frame generation)");
+                // (Local: on from the start only if asked so, or if frame
+                // generation is; else when it is switched on, `reflex_with`.)
+                let low = reflex_always() || framegen_wanted() != 0;
+                let code = reflex_mode(reflex, low);
+                REFLEX_LOW.store(low, Relaxed);
+                tracing::info!(
+                    code,
+                    result = abi::result_name(code),
+                    low_latency = low,
+                    "Streamline: Reflex low latency on (needed by frame generation) or left off until frame generation is on (VICTORY_REFLEX_ALWAYS=1: on from the start)"
+                );
             }
             queue = proxied_queue(sl, device);
         }
@@ -952,6 +952,55 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     }
     let _ = FUNCTIONS.set(functions);
     queue
+}
+
+/// Whether Reflex's low latency mode is on now ([`reflex_with`]).
+static REFLEX_LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether Reflex's low latency mode is on for the whole run, as it was
+/// (`VICTORY_REFLEX_ALWAYS=1`), not only while frame generation is on (local
+/// change).
+///
+/// With the mode on, Streamline's present waits in the driver until the card
+/// has run what was sent before it (profile p4 and p5 of 2026-11-28: the
+/// submitting thread's wait inside `sl.dlss_g` < `sl.common` < the driver's
+/// interface; timeline tl-d1: the present returns as the card ends the
+/// frame's last submission): the thread that prepares the next frame stands
+/// 7 to 12 ms of every frame while the card works alone, with frame
+/// generation only ready and off.
+fn reflex_always() -> bool {
+    // Measured behind other windows (runs a0-a3 of 2026-11-28): the present waits as long with
+    // the mode off (the driver's own limit of frames ahead takes over), 19.6 against 19.7 fps.
+    // So the mode stays on for the run, as before, unless `VICTORY_REFLEX_ALWAYS=0` asks for the
+    // experiment.
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_REFLEX_ALWAYS").is_none_or(|v| v != "0"))
+}
+
+/// Sets Reflex's mode: low latency, or off. Streamline's result code.
+fn reflex_mode(reflex: abi::SlReflexSetOptions, low: bool) -> i32 {
+    let options = abi::ReflexOptions {
+        base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
+        mode: if low { abi::REFLEX_LOW_LATENCY } else { abi::REFLEX_OFF },
+        frame_limit_us: 0,
+        use_markers_to_optimize: false,
+        virtual_key: 0,
+        id_thread: 0,
+    };
+    // SAFETY: filled options.
+    unsafe { reflex(&options) }
+}
+
+/// Reflex's low latency mode follows frame generation: on before it is
+/// switched on, off after it is switched off (unless [`reflex_always`]).
+fn reflex_with(functions: &Functions, framegen_on: bool) {
+    if reflex_always() || REFLEX_LOW.load(Relaxed) == framegen_on {
+        return;
+    }
+    let Some(reflex) = functions.reflex_set_options else { return };
+    let code = reflex_mode(reflex, framegen_on);
+    REFLEX_LOW.store(framegen_on, Relaxed);
+    tracing::info!(code, result = abi::result_name(code), low_latency = framegen_on, "Streamline: Reflex low latency follows frame generation (local)");
 }
 
 fn log_version(sl: &Sl, feature: u32, name: &str) {
@@ -1426,7 +1475,16 @@ fn record(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exp
     inputs.extend(tags.iter_mut().map(|t| std::ptr::from_ref(&t.base)));
     // SAFETY: an open command list; inputs that live through the call.
     let code = unsafe { (sl.evaluate_feature)(abi::FEATURE_DLSS, token, inputs.as_ptr(), inputs.len() as u32, list) };
-    if code != 0 {
+    // 39, "warning: out of VRAM": the upscaling is recorded all the same, with the card's
+    // memory past its budget (Streamline's own line: "Exceeded VRAM budget, various
+    // performance issues ... can be expected"). Local, 2026-11-27: taken as recorded, as
+    // frame generation's options are. Taken as a failure it was counted 15,631 times in the
+    // last twelve minutes of a 33-minute run on an 8 GB card (run v2B: 6,806 MB in use of a
+    // 6,671 MB budget) while the picture went on, and what follows a recorded upscaling (the
+    // output marked written, the title's draw state set again) was left out each time.
+    if code == 39 {
+        once!(warn, "DLSS: the card's memory is past its budget (slEvaluateFeature: warning: out of VRAM); upscalings go on, frames may come unevenly: leave the textures less room (VICTORY_TEXTURE_ROOM_PERCENT)");
+    } else if code != 0 {
         return Err(format!("slEvaluateFeature: {} ({code})", abi::result_name(code)));
     }
     if let Some(began) = began {
@@ -1834,8 +1892,15 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         options.color_width = planes.size[0];
         options.color_height = planes.size[1];
         options.on_error_callback = Some(present_error);
+        // (Low latency before frame generation goes on.)
+        if on {
+            reflex_with(functions, true);
+        }
         // SAFETY: filled options for viewport 0, on the presenting thread.
         let code = unsafe { set_options(&viewport, &options) };
+        if !on && (code == 0 || code == 39) {
+            reflex_with(functions, false);
+        }
         tracing::info!(frame, on, times = generated + 1, code, result = abi::result_name(code), "DLSS Frame Generation switched");
         // 39, "warning: out of VRAM": the options are set all the same, with the card's memory
         // past its budget. Taken as set: asked again at every present (1,828 times in one
@@ -1957,6 +2022,12 @@ pub(crate) fn framegen_kind() -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Local: whether frame generation is asked for now (ready and not off): its present reads
+/// textures the next lists write, so it is not left to a thread of its own.
+pub(crate) fn framegen_asked() -> bool {
+    framegen_live() && framegen_wanted() != 0
 }
 
 /// Asks frame generation off (0) or for `times` frames shown for each one rendered (2..6;

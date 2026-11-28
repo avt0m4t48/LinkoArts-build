@@ -2299,6 +2299,36 @@ impl HostHeap {
             }
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
+            // Local: how it stood each time (the draw that asked then waits for every flight to
+            // land, `settle_for_fence`: 37 ms a frame in the slow runs of the heavy views).
+            static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let refused = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if refused <= 8 || refused.is_power_of_two() {
+                // The longest free run there is, and how many runs.
+                let (mut longest, mut runs, mut run) = (0usize, 0usize, 0usize);
+                for &t in taken.iter() {
+                    if t {
+                        run = 0;
+                    } else {
+                        if run == 0 {
+                            runs += 1;
+                        }
+                        run += 1;
+                        longest = longest.max(run);
+                    }
+                }
+                tracing::info!(
+                    refused,
+                    asked = n,
+                    free = self.free.load(std::sync::atomic::Ordering::Relaxed),
+                    of = self.dynamic,
+                    longest_free_run = longest,
+                    free_runs = runs,
+                    searched = enough,
+                    frame = crate::frame::current(),
+                    "no run of free dynamic descriptor slots for a table (local note)"
+                );
+            }
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
@@ -3576,7 +3606,7 @@ impl HostHeap {
                 self.clear_twin(index);
             }
             self.write_stride(index, made.stride_word);
-            self.keep(index, made.kept.clone());
+            self.keep_ref(index, made.kept.as_ref());
             Some(made.listed)
         })
     }
@@ -3654,6 +3684,33 @@ impl HostHeap {
         }
     }
 
+    /// As [`HostHeap::keep`], of a resource the caller only borrows: it is
+    /// counted once more only if the slot does not view it already (local
+    /// change: a table made again for each draw names the same few buffers
+    /// and textures, and every recording thread counted them up and down).
+    /// `VICTORY_SLOT_KEEP_REF=0`: counted before the slot is looked at, as
+    /// before.
+    fn keep_ref(&self, index: u32, resource: Option<&ID3D12Resource>) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_SLOT_KEEP_REF").is_none_or(|v| v != "0")) {
+            return self.keep(index, resource.cloned());
+        }
+        let Some(slot) = self.kept.get(index as usize) else {
+            return;
+        };
+        let old = {
+            use windows::core::Interface;
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().map(Interface::as_raw) == resource.map(Interface::as_raw) {
+                return;
+            }
+            std::mem::replace(&mut *slot, resource.cloned())
+        };
+        if let Some(old) = old {
+            crate::host::retire_resource(old);
+        }
+    }
+
     /// What slot `index` views.
     fn kept_in(&self, index: u32) -> Option<ID3D12Resource> {
         self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -3691,7 +3748,7 @@ impl HostHeap {
         // (Bound by its handle, not read by index.)
         self.clear_twin(index);
         self.write_stride(index, 1);
-        self.keep(index, Some(buffer.clone()));
+        self.keep_ref(index, Some(buffer));
     }
 
     /// Makes slot `index` (a dynamic one) a raw buffer view that reads
@@ -3739,7 +3796,7 @@ impl HostHeap {
         self.put(index);
         self.clear_twin(index);
         self.write_stride(index, 1);
-        self.keep(index, Some(buffer.clone()));
+        self.keep_ref(index, Some(buffer));
     }
 
     /// Makes slot `index` (a dynamic one) a raw unordered access view of
@@ -3829,7 +3886,7 @@ impl HostHeap {
         self.write_stride(index, 0);
         // After the descriptor: what it showed is let go when nothing shows
         // it any more.
-        self.keep(index, holds.then(|| buffer.clone()));
+        self.keep_ref(index, holds.then_some(buffer));
     }
 
     /// Where a descriptor for slot `index` is made, then [`HostHeap::put`]:

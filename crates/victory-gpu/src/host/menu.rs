@@ -28,7 +28,7 @@ use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_F5, VK_F6, VK_F7, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -348,10 +348,38 @@ fn keys() -> &'static Mutex<Vec<u16>> {
     static KEYS: OnceLock<Mutex<Vec<u16>>> = OnceLock::new();
     KEYS.get_or_init(|| {
         let _ = std::thread::Builder::new().name("settings menu keys".into()).spawn(|| {
-            const WATCHED: [u16; 7] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE];
+            const WATCHED: [u16; 10] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_F5, VK_F6, VK_F7];
             let mut was = [false; WATCHED.len()];
+            // Local, a check with nobody at the keys: `VICTORY_MENU_KEYS=<seconds>:<F5|F6|F7>;...`
+            // presses the frame generation keys that long after the first frame shown, as the
+            // keyboard would (a test window stays behind the user's and gets no keys).
+            let mut scripted: Vec<(f64, u16)> = std::env::var("VICTORY_MENU_KEYS")
+                .unwrap_or_default()
+                .split([';', ','])
+                .filter_map(|part| {
+                    let (at, key) = part.trim().split_once(':')?;
+                    let vk = match key.trim() {
+                        "F5" => VK_F5,
+                        "F6" => VK_F6,
+                        "F7" => VK_F7,
+                        _ => return None,
+                    };
+                    Some((at.trim().parse().ok()?, vk))
+                })
+                .collect();
+            let began = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(10));
+                if !scripted.is_empty() {
+                    let now = began.elapsed().as_secs_f64();
+                    scripted.retain(|&(at, vk)| {
+                        if at <= now {
+                            tracing::info!(vk, "a scripted settings key is pressed (VICTORY_MENU_KEYS)");
+                            keys().lock().unwrap_or_else(|e| e.into_inner()).push(vk);
+                        }
+                        at > now
+                    });
+                }
                 let mut process = 0;
                 // SAFETY: plain queries; room for the answer.
                 unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
@@ -886,6 +914,32 @@ impl Menu {
                 self.picking = false;
                 if !open {
                     self.read_imports();
+                }
+                self.changed = true;
+                continue;
+            }
+            // Local, 2026-11-28 (the user asked for it, "in every build"): frame generation
+            // from the keyboard, with the menu open or not. F5: off; F6: on, two frames shown
+            // for each one rendered; F7: three, of which the driver gives what the card does
+            // (an RTX 40 shows two). Only where it was made ready at the start
+            // (`VICTORY_FRAMEGEN=1`, `VICTORY_FRAMEGEN_X=0` for "ready, off"): the swap chain
+            // has to be Streamline's from the first present.
+            if matches!(vk, VK_F5 | VK_F6 | VK_F7) {
+                let times = match vk {
+                    VK_F5 => 0,
+                    VK_F6 => 2,
+                    _ => 3,
+                };
+                if crate::streamline::framegen_live() {
+                    crate::streamline::set_framegen(times);
+                    self.note = match times {
+                        0 => "FRAME GENERATION OFF (F5)".to_owned(),
+                        2 => "FRAME GENERATION ON 2X (F6)".to_owned(),
+                        _ => "FRAME GENERATION ON 3X IF THE CARD CAN (F7)".to_owned(),
+                    };
+                } else {
+                    tracing::warn!(times, "frame generation asked by a key, but it was not made ready at the start (VICTORY_FRAMEGEN=1 with DLSS and NVIDIA's files)");
+                    self.note = "FRAME GENERATION IS NOT READY IN THIS RUN".to_owned();
                 }
                 self.changed = true;
                 continue;

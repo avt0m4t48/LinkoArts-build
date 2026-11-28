@@ -610,6 +610,42 @@ fn scissor_test() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_SCISSOR_TEST").as_deref() == Ok("full"))
 }
 
+/// The cascades of the sun's shadow atlas that are not drawn into
+/// (`VICTORY_NO_CASCADES=2`: counted from the top of the atlas, 0 to 3; `1h,2h`:
+/// every other frame, the two by turns): a bit each, the "every other frame"
+/// ones eight bits up. What is not drawn stays as the title's clear left it (no
+/// shadow from there). Local, 2026-11-28, carried over from my cool_fox tree:
+/// at the dock of the user's save 39 % of a frame's draw calls go into the
+/// atlas (640x2560, four 640x640 squares), 17 % into the third square alone,
+/// and here the card is the limit.
+fn cascades_out() -> u32 {
+    static OUT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *OUT.get_or_init(|| {
+        let Ok(value) = std::env::var("VICTORY_NO_CASCADES") else {
+            return 0;
+        };
+        let mut out = 0u32;
+        for part in value.split([',', ';', ' ']).map(str::trim).filter(|p| !p.is_empty()) {
+            let (digits, half) = match part.strip_suffix(['h', 'H']) {
+                Some(d) => (d, true),
+                None => (part, false),
+            };
+            match digits.parse::<u32>() {
+                Ok(n) if n < 8 => out |= 1 << (n + if half { 8 } else { 0 }),
+                _ => tracing::warn!(part, "VICTORY_NO_CASCADES: not a cascade number (0 to 7, an h behind it for every other frame)"),
+            }
+        }
+        if out != 0 {
+            tracing::info!(
+                "the sun's shadow atlas: cascades left out {:#04x}, drawn every other frame {:#04x} (VICTORY_NO_CASCADES)",
+                out & 0xff,
+                out >> 8
+            );
+        }
+        out
+    })
+}
+
 /// An experiment on mesh draws (`VICTORY_MESH_TEST`): 1 for `skip` (none
 /// is issued), 2 for `scissor` (each runs its shaders but rasterises one
 /// pixel), 0 otherwise. It tells a card hung by a mesh shader from one hung
@@ -1768,10 +1804,54 @@ impl State {
         self.prepare_for(list, indexed, false)
     }
 
+    /// Whether what is drawn now goes into a cascade of the sun's shadow
+    /// atlas that is left out ([`cascades_out`]). The atlas is known by its
+    /// shape: a depth texture four squares high, drawn into without colour
+    /// targets through a viewport that is one of the squares.
+    fn cascade_left_out(&self) -> bool {
+        let out = cascades_out();
+        if out == 0 || self.depth == 0 || !self.target_handles.is_empty() {
+            return false;
+        }
+        let Some(v) = self.viewports.first() else {
+            return false;
+        };
+        let side = v.Width as u32;
+        if side == 0 || v.Height as u32 != side || v.TopLeftX != 0.0 || v.TopLeftY < 0.0 {
+            return false;
+        }
+        thread_local! {
+            /// The depth texture last asked about, its width and height.
+            static ATLAS: std::cell::Cell<(usize, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
+        }
+        let (of, width, height) = ATLAS.get();
+        let (width, height) = if of == self.depth {
+            (width, height)
+        } else {
+            let Some(texture) = crate::resource::host_resource(self.depth as This) else {
+                return false;
+            };
+            // SAFETY: a live host texture.
+            let d = unsafe { texture.GetDesc() };
+            ATLAS.set((self.depth, d.Width as u32, d.Height));
+            (d.Width as u32, d.Height)
+        };
+        if width != side || height != 4 * side {
+            return false;
+        }
+        let cascade = (v.TopLeftY as u32 / side).min(31);
+        out & 1 << cascade != 0 || (out >> 8 & 1 << cascade != 0 && (crate::frame::current() as u32 + cascade) & 1 != 0)
+    }
+
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
+            return false;
+        }
+        if self.cascade_left_out() {
+            #[cfg(feature = "diagnostics")]
+            crate::pipeline::note_why("a cascade of the sun's shadow atlas left out (VICTORY_NO_CASCADES)".to_owned());
             return false;
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
@@ -2236,10 +2316,7 @@ impl State {
             Some((index, shadow)) => (*index, address.zip(shadow.clone())),
             None => {
                 let shadow = address.and_then(|a| find(a).map(|s| (a, s)));
-                let Some(index) = host.dynamic(1).or_else(|| {
-                    crate::host::settle_for_fence();
-                    host.dynamic(1)
-                }) else {
+                let Some(index) = host.dynamic(1).or_else(|| crate::host::slots_after_landings(|| host.dynamic(1))) else {
                     return false;
                 };
                 self.dynamic.push((key.0, host.id(), index, 1));
@@ -2310,10 +2387,7 @@ impl State {
             Some((index, shadow)) => (*index, address.zip(shadow.clone())),
             None => {
                 let shadow = address.and_then(|a| crate::shadow::find(a, 1).map(|s| (a, s)));
-                let Some(index) = host.dynamic(1).or_else(|| {
-                    crate::host::settle_for_fence();
-                    host.dynamic(1)
-                }) else {
+                let Some(index) = host.dynamic(1).or_else(|| crate::host::slots_after_landings(|| host.dynamic(1))) else {
                     return false;
                 };
                 self.dynamic.push((key.0, host.id(), index, 1));
@@ -4623,10 +4697,7 @@ impl State {
                 made.push((slot, first * 32));
                 continue;
             }
-            let Some(first) = host.dynamic(n).or_else(|| {
-                crate::host::settle_for_fence();
-                host.dynamic(n)
-            }) else {
+            let Some(first) = host.dynamic(n).or_else(|| crate::host::slots_after_landings(|| host.dynamic(n))) else {
                 // No room: the draw must not run with the title's own
                 // offsets (slots never made for it); `bind` drops it.
                 made.push((slot, u32::MAX));
@@ -4708,13 +4779,19 @@ impl State {
                 let used = group.entry(k);
                 match crate::descriptor::view(table + u64::from(k) * 32) {
                     Some(View::Constant(address, size)) => {
-                        let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
-                            host.make_null(index);
-                            continue;
-                        };
-                        let slot = (std::ptr::from_ref(heap) as usize, index);
-                        list.defer_constants(to, address as *const u8, size as usize, slot);
-                        host.constant_at(index, &buffer, gpu, size);
+                        // Local: what a copy at its place earlier in this list wrote is read
+                        // there, behind it (`VICTORY_PLACED_CONSTANTS=1`; see `place_constants`).
+                        if let Some((buffer, gpu)) = list.place_constants(address as usize, size as usize) {
+                            host.constant_at(index, &buffer, gpu, size);
+                        } else {
+                            let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
+                                host.make_null(index);
+                                continue;
+                            };
+                            let slot = (std::ptr::from_ref(heap) as usize, index);
+                            list.defer_constants(to, address as *const u8, size as usize, slot);
+                            host.constant_at(index, &buffer, gpu, size);
+                        }
                     }
                     Some(view) => {
                         host.make_at(index, &view);
@@ -5148,6 +5225,12 @@ impl State {
         const INDEXED: u32 = 1;
         const DISPATCH: u32 = 2;
         const MESH: u32 = 10;
+        // (A dispatch draws nothing, whatever targets the list has.)
+        if kind != DISPATCH && self.cascade_left_out() {
+            #[cfg(feature = "diagnostics")]
+            crate::pipeline::note_why("a cascade of the sun's shadow atlas left out (VICTORY_NO_CASCADES)".to_owned());
+            return false;
+        }
         #[cfg(feature = "diagnostics")]
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]

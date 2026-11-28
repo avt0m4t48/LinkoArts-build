@@ -174,10 +174,12 @@ fn process_memory() -> (u64, u64) {
 }
 
 /// The frame generation line: `per` frames shown for each one rendered.
-fn generated(fps: f64, per: u32) -> String {
+/// `ready`: it can be switched while the title runs (local: the keys F5, F6 and F7 are named).
+fn generated(fps: f64, per: u32, ready: bool) -> String {
     match per {
-        0 | 1 => "FRAME GEN OFF".to_owned(),
-        per => format!("FRAME GEN {per}X  SHOWN {:.1} FPS", fps * f64::from(per)),
+        0 | 1 if ready => "FRAME GEN OFF  F6 ON 2X  F7 MORE".to_owned(),
+        0 | 1 => "FRAME GEN OFF  NOT READY IN THIS RUN".to_owned(),
+        per => format!("FRAME GEN {per}X  SHOWN {:.1} FPS  F5 OFF", fps * f64::from(per)),
     }
 }
 
@@ -191,7 +193,7 @@ fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, host: &Host) -> Vec
     let fps = 1e3 / ms.max(0.001);
     vec![
         format!("FPS {fps:.1}  FRAME {ms:.1} MS  LONGEST {worst:.0}"),
-        generated(fps, crate::streamline::shown_per_frame()),
+        generated(fps, crate::streamline::shown_per_frame(), crate::streamline::framegen_live()),
         format!("DRAWS {:.0}  DROPPED {:.0}", c[10], c[8]),
         format!("SUBMIT BUSY {:.1}  WAITS FOR GPU {:.1}", c[0] / 1e3, c[3] / 1e3),
         format!("GPU BUSY {:.1}  IDLE BEHIND US {:.1}", ms - idle, c[2] / 1e3),
@@ -488,9 +490,10 @@ mod tests {
     /// The frame generation line fits the box and says what is shown.
     #[test]
     fn generated_frames_are_told() {
-        assert_eq!(generated(27.5, 1), "FRAME GEN OFF");
-        assert_eq!(generated(27.5, 6), "FRAME GEN 6X  SHOWN 165.0 FPS");
-        assert!(generated(999.9, 6).len() <= COLUMNS as usize);
+        assert_eq!(generated(27.5, 1, true), "FRAME GEN OFF  F6 ON 2X  F7 MORE");
+        assert_eq!(generated(27.5, 1, false), "FRAME GEN OFF  NOT READY IN THIS RUN");
+        assert_eq!(generated(27.5, 6, true), "FRAME GEN 6X  SHOWN 165.0 FPS  F5 OFF");
+        assert!(generated(999.9, 6, true).len() <= COLUMNS as usize);
     }
 
     #[test]

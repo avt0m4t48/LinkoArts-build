@@ -69,6 +69,11 @@ const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
 
+/// Local, 2026-11-27 (carried with the window changes of my cool_fox tree's
+/// `lifecycle.rs`): the host has the mouse; the window procedure hides the
+/// pointer meanwhile. Nothing sets it here yet: mouse look is not carried over.
+pub(crate) static MOUSE_CAPTURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
 const PADS: usize = 4;
 const FALLBACK: usize = PADS;
@@ -81,32 +86,42 @@ const HISTORY: usize = 256;
 const POLL: Duration = Duration::from_millis(8);
 
 /// The keyboard's stand-in gamepad (key, button); README lists it.
-/// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C. The letters are
-/// where a US keyboard has them ([`pad_key`]): the same keys under the
-/// fingers on every layout (Z/Q/S/D on AZERTY).
-const FALLBACK_BUTTONS: [(u8, u32); 14] = [
+/// Sticks: W/A/S/D left, the mouse or I/J/K/L right; triggers: the right and
+/// left mouse buttons, or Z and C; the middle button presses the right stick.
+/// The letters are where a US keyboard has them ([`pad_key`]): the same keys
+/// under the fingers on every layout (Z/Q/S/D on AZERTY).
+/// (Local, 2026-11-27: the layout the user plays with in my cool_fox tree,
+/// carried over - no controller there. This tree's own had F as the left
+/// stick's click and no Shift, R, Space or Ctrl.)
+const FALLBACK_BUTTONS: [(u8, u32); 18] = [
     (0x1B, MENU), // Esc
     (0x09, VIEW), // Tab
     (0x0D, A),    // Enter
+    (0xA0, A),    // left Shift
     (0x08, B),    // Backspace
+    (b'R', B),
     (b'X', X),
+    (0x20, X), // Space
     (b'Y', Y),
+    (b'F', Y),
     (0x26, UP), // arrows
     (0x28, DOWN),
     (0x25, LEFT),
     (0x27, RIGHT),
     (b'Q', LEFT_SHOULDER),
     (b'E', RIGHT_SHOULDER),
-    (b'F', LEFT_STICK),
+    (0xA2, LEFT_STICK), // left Ctrl
     (b'H', RIGHT_STICK),
 ];
 
 /// Where the stand-in pad's letters are on the keyboard: scan code (set 1)
-/// and the letter a US layout prints there.
-const LETTER_POSITIONS: [(u32, u8); 16] = [
+/// and the letter a US layout prints there. (R: local, with the layout
+/// above.)
+const LETTER_POSITIONS: [(u32, u8); 17] = [
     (0x10, b'Q'),
     (0x11, b'W'),
     (0x12, b'E'),
+    (0x13, b'R'),
     (0x15, b'Y'),
     (0x17, b'I'),
     (0x1E, b'A'),
@@ -138,6 +153,72 @@ fn pad_key(key: &KeyState) -> u8 {
         None if key.virtual_key.is_ascii_uppercase() => 0,
         None => key.virtual_key,
     }
+}
+
+/// The mouse since the last poll, while it steers the stand-in pad (local,
+/// 2026-11-27, with the layout above; apart from this tree's own mouse
+/// DEVICE, `MouseState`, which the title is given with
+/// `VICTORY_MOUSE_CAPTURE=1`): movement in pixels (right and down positive)
+/// and the buttons held.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LookMouse {
+    dx: f32,
+    dy: f32,
+    left: bool,
+    right: bool,
+    middle: bool,
+}
+
+/// Pixels still owed that push the stick all the way.
+const LOOK_FULL: f32 = 48.0;
+/// Pixels paid out per second at full deflection.
+const LOOK_SPEED: f32 = 800.0;
+/// The least deflection while any is owed: titles ignore a stick near rest.
+const LOOK_LEAST: f32 = 0.3;
+/// The most owed: this long at full deflection, so a wild sweep of the mouse
+/// does not keep the camera turning long after.
+const LOOK_OWED: f32 = LOOK_SPEED * 0.4;
+
+/// Mouse movement as the right stick. A stick says how fast to turn and a
+/// mouse how far, so the distance moved is kept and paid out as deflection
+/// over time: a title that samples the stick once a frame still turns about
+/// as far as the mouse went, however short the movement was.
+#[derive(Debug, Default)]
+struct Look {
+    x: f32,
+    y: f32,
+}
+
+impl Look {
+    /// Takes the mouse's movement in and gives the stick (x, y; up positive)
+    /// for the next `dt` seconds.
+    fn step(&mut self, mouse: &LookMouse, dt: f32) -> (f32, f32) {
+        self.x += mouse.dx * sensitivity();
+        self.y -= mouse.dy * sensitivity();
+        let mut owed = self.x.hypot(self.y);
+        if owed < 0.5 {
+            *self = Look::default();
+            return (0.0, 0.0);
+        }
+        let (x, y) = (self.x / owed, self.y / owed);
+        owed = owed.min(LOOK_OWED);
+        let level = (owed / LOOK_FULL).clamp(LOOK_LEAST, 1.0);
+        owed -= (level * LOOK_SPEED * dt).min(owed);
+        (self.x, self.y) = (x * owed, y * owed);
+        (x * level, y * level)
+    }
+}
+
+/// `VICTORY_MOUSE_SENSITIVITY` scales the mouse (1 when unset).
+fn sensitivity() -> f32 {
+    static SCALE: LazyLock<f32> = LazyLock::new(|| {
+        std::env::var("VICTORY_MOUSE_SENSITIVITY")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0)
+    });
+    *SCALE
 }
 
 /// A gamepad reading: triggers 0 to 1, sticks -1 to 1 (up positive).
@@ -204,29 +285,33 @@ trait Source: Send {
     fn pad(&mut self, slot: usize) -> Option<PadState>;
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
+    /// The mouse since the last call, for the stand-in pad ([`LookMouse`]).
+    /// With `capture` the host may take the mouse; without it, it lets go
+    /// and reports rest.
+    fn look_mouse(&mut self, _capture: bool) -> LookMouse {
+        LookMouse::default()
+    }
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
 }
 
-fn fallback(keys: &[KeyState]) -> PadState {
-    let on = |vk: u8| {
-        if keys.iter().any(|k| pad_key(k) == vk) {
-            1.0
-        } else {
-            0.0
-        }
-    };
+/// The stand-in pad: `look` is the mouse's part of the right stick.
+fn fallback(keys: &[KeyState], mouse: &LookMouse, look: (f32, f32)) -> PadState {
+    let down = |vk: u8| keys.iter().any(|k| pad_key(k) == vk);
+    let level = |held: bool| if held { 1.0 } else { 0.0 };
+    let on = |vk: u8| level(down(vk));
+    let keyed = FALLBACK_BUTTONS
+        .iter()
+        .filter(|(vk, _)| down(*vk))
+        .fold(0, |all, (_, bit)| all | bit);
     PadState {
-        buttons: FALLBACK_BUTTONS
-            .iter()
-            .filter(|(vk, _)| on(*vk) != 0.0)
-            .fold(0, |all, (_, bit)| all | bit),
-        left_trigger: on(b'Z'),
-        right_trigger: on(b'C'),
+        buttons: keyed | if mouse.middle { RIGHT_STICK } else { 0 },
+        left_trigger: level(mouse.right || down(b'Z')),
+        right_trigger: level(mouse.left || down(b'C')),
         left_x: on(b'D') - on(b'A'),
         left_y: on(b'W') - on(b'S'),
-        right_x: on(b'L') - on(b'J'),
-        right_y: on(b'I') - on(b'K'),
+        right_x: (on(b'L') - on(b'J') + look.0).clamp(-1.0, 1.0),
+        right_y: (on(b'I') - on(b'K') + look.1).clamp(-1.0, 1.0),
     }
 }
 
@@ -447,6 +532,13 @@ struct State {
     pending: Vec<Event>,
     /// Device callbacks running now: token and thread.
     running: Vec<(u64, ThreadId)>,
+    /// The mouse's movement not yet shown on the stand-in pad's stick.
+    look: Look,
+    /// The mouse as last read for the stand-in pad ([`Hub::poll`] sets it
+    /// before each [`State::poll`]).
+    look_mouse: LookMouse,
+    /// When the host was last read (`now`).
+    polled: u64,
 }
 
 pub struct Hub {
@@ -494,6 +586,9 @@ impl Hub {
                 callbacks: Vec::new(),
                 pending: Vec::new(),
                 running: Vec::new(),
+                look: Look::default(),
+                look_mouse: LookMouse::default(),
+                polled: 0,
             }),
             returned: Condvar::new(),
         }));
@@ -526,12 +621,18 @@ impl Hub {
 
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
-        let (pads, keys, mouse) = {
+        let (pads, keys, mouse, look) = {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
-            (pads, source.keys(), source.mouse())
+            // The mouse steers the stand-in pad only while no host pad is there.
+            let stand_in = pads.iter().all(Option::is_none);
+            (pads, source.keys(), source.mouse(), source.look_mouse(stand_in))
         };
-        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, mouse);
+        let events = {
+            let mut state = self.state();
+            state.look_mouse = look;
+            state.poll(&self.devices, self.one_pad, pads, keys, mouse)
+        };
         self.deliver(events);
     }
 
@@ -580,10 +681,21 @@ impl State {
         mouse: Option<MouseState>,
     ) -> Vec<Event> {
         let now = now();
+        // A late poll does not pay out more than a few polls' worth.
+        let since = Duration::from_micros(now.saturating_sub(self.polled)).min(POLL * 8);
+        self.polled = now;
         let mut events = std::mem::take(&mut self.pending);
         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
+        // The mouse's part of the right stick, while no host pad is there.
+        let look_mouse = self.look_mouse;
+        let look = if pads.iter().any(Option::is_some) {
+            self.look = Look::default();
+            (0.0, 0.0)
+        } else {
+            self.look.step(&look_mouse, since.as_secs_f32())
+        };
         if one_pad {
-            let pad = pads.into_iter().flatten().fold(fallback(&keys), merged);
+            let pad = pads.into_iter().flatten().fold(fallback(&keys, &look_mouse, look), merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
             return events;
@@ -592,7 +704,7 @@ impl State {
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
-        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys)));
+        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys, &look_mouse, look)));
         self.update(devices, FALLBACK, fallback, now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -1238,8 +1350,9 @@ mod host {
         XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE, XINPUT_VIBRATION, XInputGetState,
         XInputSetState,
     };
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
+        GetCursorPos, GetForegroundWindow, GetWindowInfo, GetWindowThreadProcessId, SetCursorPos, WINDOWINFO,
     };
 
     use super::*;
@@ -1288,9 +1401,23 @@ mod host {
         /// The input snapshot for this poll and the HID connection owning each slot.
         pads: [Option<PadState>; PADS],
         hid_slots: [Option<u64>; PADS],
+        /// For the stand-in pad ([`Source::look_mouse`]): we hold the pointer
+        /// at the middle of the title's window.
+        look_captured: bool,
+        /// The click that took the mouse is still held; it presses nothing.
+        look_taking: bool,
     }
 
     impl Host {
+        fn look_let_go(&mut self) -> LookMouse {
+            if self.look_captured {
+                tracing::info!("mouse let go");
+            }
+            self.look_captured = false;
+            MOUSE_CAPTURED.store(false, Ordering::Relaxed);
+            LookMouse::default()
+        }
+
         fn xinput(&mut self, slot: usize) -> Option<PadState> {
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 return None;
@@ -1379,6 +1506,60 @@ mod host {
                     ..Default::default()
                 })
                 .collect()
+        }
+
+        /// A click inside one of our windows takes the mouse: the pointer is
+        /// put back at the window's middle on every poll and how far it got
+        /// is the movement. F2, the F1 settings menu, or another window in
+        /// front lets it go. `VICTORY_MOUSE_LOOK=0`: never taken; and not
+        /// while this tree's own `VICTORY_MOUSE_CAPTURE=1` holds the mouse.
+        fn look_mouse(&mut self, capture: bool) -> LookMouse {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let on = *ON.get_or_init(|| {
+                std::env::var_os("VICTORY_MOUSE_LOOK").is_none_or(|v| v != "0")
+                    && !std::env::var_os("VICTORY_MOUSE_CAPTURE").is_some_and(|v| v == "1")
+            });
+            // SAFETY: plain queries.
+            let held = |vk: u8| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+            let menu_open = victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+            // SAFETY: a plain query.
+            let window = unsafe { GetForegroundWindow() };
+            let mut at = POINT::default();
+            let client = (on && capture && !menu_open && ours(window) && !held(0x70) && !held(0x71)) // F1, F2
+                .then(|| client(window))
+                .flatten()
+                // SAFETY: room for the point.
+                .filter(|_| unsafe { GetCursorPos(&mut at) } != 0);
+            let Some(client) = client else {
+                return self.look_let_go();
+            };
+            let middle = POINT {
+                x: (client.left + client.right) / 2,
+                y: (client.top + client.bottom) / 2,
+            };
+            let buttons = [held(0x01), held(0x02), held(0x04)];
+            if !self.look_captured {
+                let inside = (client.left..client.right).contains(&at.x) && (client.top..client.bottom).contains(&at.y);
+                if !(buttons[0] && inside) {
+                    return LookMouse::default();
+                }
+                tracing::info!("mouse taken for the stand-in pad (F2 lets it go)");
+                self.look_captured = true;
+                self.look_taking = true;
+                MOUSE_CAPTURED.store(true, Ordering::Relaxed);
+                at = middle;
+            }
+            // SAFETY: a point inside our window.
+            unsafe { SetCursorPos(middle.x, middle.y) };
+            self.look_taking &= buttons.contains(&true);
+            let [left, right, middle_button] = if self.look_taking { [false; 3] } else { buttons };
+            LookMouse {
+                dx: (at.x - middle.x) as f32,
+                dy: (at.y - middle.y) as f32,
+                left,
+                right,
+                middle: middle_button,
+            }
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
@@ -1540,12 +1721,31 @@ mod host {
 
     /// The foreground window is one of ours (the title's or our fallback).
     fn focused() -> bool {
+        // SAFETY: a plain query.
+        ours(unsafe { GetForegroundWindow() })
+    }
+
+    /// `window` belongs to our process.
+    fn ours(window: HWND) -> bool {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {
-            GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
+            GetWindowThreadProcessId(window, &mut process);
             process == GetCurrentProcessId()
         }
+    }
+
+    /// The window's client area on the screen, unless it has none to speak
+    /// of (minimized).
+    fn client(window: HWND) -> Option<RECT> {
+        let mut info = WINDOWINFO {
+            cbSize: size_of::<WINDOWINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: room for the info, its size set.
+        let known = unsafe { GetWindowInfo(window, &mut info) } != 0;
+        let area = info.rcClient;
+        (known && area.right - area.left > 1 && area.bottom - area.top > 1).then_some(area)
     }
 
     #[test]
