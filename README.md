@@ -1,5 +1,7 @@
 # LinkoArts build
 
+**Русский** · [English](README.en.md)
+
 **Сборка VIctory-NVIDIA, настроенная и измеренная под видеокарты NVIDIA с 8 ГБ памяти.**
 Тестовый билд 0.10 · 28.11.2026 · проверено на RTX 4060 8 ГБ + Ryzen 5 7500F, 32 ГБ
 
@@ -7,14 +9,6 @@
 ![build](https://img.shields.io/badge/билд-0.10%20тестовый-orange)
 ![gpu](https://img.shields.io/badge/видеокарта-NVIDIA%20RTX%208%20ГБ-76b900)
 ![os](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
-
-> *English summary.* LinkoArts build is a tuned build of
-> [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) (a fork of
-> [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that runs an Xbox Series
-> title natively on Windows from files the user supplies) for 8 GB NVIDIA cards: measured launch
-> settings, a few local changes to the runner, keyboard and mouse play, and a two-click launcher
-> with Russian documentation. It contains no game files. The rest of this page is in Russian;
-> the original project's README is in [docs/README-VIctory-NVIDIA.md](docs/README-VIctory-NVIDIA.md).
 
 Это раннер — программа-прослойка, на которой запускается **ваша собственная копия** игры для
 Xbox Series. Самой игры, её файлов и файлов NVIDIA здесь нет и не будет. Проект не связан с
@@ -155,7 +149,8 @@ cargo build --release --locked -p victory
 |---|---|
 | `linkoarts/` | запускатель билда: файлы запуска, скрипты, инструкции, перечень правок |
 | `crates/`, `apps/`, `xtask/` | исходный код раннера: основа VIctory-NVIDIA (коммит `63b902f`) с местными правками |
-| `docs/README-VIctory-NVIDIA.md` | README основы без изменений |
+| `docs/README-VIctory-NVIDIA.md` | README основы без изменений (на английском) |
+| `README.en.md`, `linkoarts/HOW-TO-RUN.en.md` | эта страница и инструкция к запуску на английском |
 | `docs/linkoarts/` | график кадров |
 
 История коммитов основы сохранена целиком; местные правки идут отдельными коммитами поверх неё.
