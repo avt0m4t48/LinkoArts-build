@@ -1,0 +1,106 @@
+﻿LinkoArts build 0.10 (тестовый) - ИСХОДНИКИ РАННЕРА (runner\LinkoArts-VI.exe)
+=======================================================================
+Лицензия: GPL-3.0-or-later (файл LICENSE в корне пакета). Игры и файлов NVIDIA здесь нет.
+
+Откуда:   https://github.com/trustno1-coder/VIctory-NVIDIA  (линия foxhound, ответвление VIctory Marvisak)
+Коммит:   63b902fe1720a5188ee79d94a88c8de0470f6349
+Снимок:   VIctory-NVIDIA-63b902f.zip  - весь исходный код этого коммита (git archive)
+Правки:   local-changes.patch          - местные изменения поверх коммита (git diff HEAD), от 2026-11-29
+          untracked\                   - добавленные файлы (0)
+
+Что изменено местно:
+  (Основа с билда 0.9 - коммит 63b902f от 28.11.2026. Утечка памяти видов размещённой памяти, возврат
+   ячеек дескрипторов после разделённой подачи и показ кадра без ожидания обновления экрана теперь
+   сделаны в самой основе: местных правок на эти темы больше нет.)
+  crates\victory-gpu\src\streamline.rs      предупреждение Streamline «out of VRAM» (39) у DLSS больше не
+                                            считается отказом: кадр при нём достроен; режим низкой задержки
+                                            Reflex может включаться только вместе с генерацией кадров
+                                            (VICTORY_REFLEX_ALWAYS=0; запуск -FrameGenKeys): «готова, выключена»
+                                            тогда не держит показ кадра 10-12 мс
+  crates\victory-gpu\src\host\menu.rs       клавиши F5 / F6 / F7: генерация кадров выключить / x2 / больше,
+                                            с открытым меню или без; VICTORY_MENU_KEYS для проверки без клавиатуры
+  crates\victory-gpu\src\host\panel.rs      строка о генерации кадров называет клавиши и говорит, готова ли она
+  crates\victory-gpu\src\host.rs            запас рабочих буферов списков 512 МиБ на ПК с 32 ГБ (было 128) и без
+                                            ежесекундного сброса при нехватке памяти: устраняет «медленные запуски»
+                                            (VICTORY_SCRATCH_SPARE_MB, VICTORY_SCRATCH_TRIM); счётчики в журнале,
+                                            в том числе время вызова Present; освобождаемые ресурсы потоки перевода
+                                            списков складывают в общую очередь пачками (VICTORY_RETIRE_GATHER=0:
+                                            по одному, как раньше); опыт, выключенный по умолчанию: VICTORY_RECYCLE_ASIDE
+  crates\victory-gpu\src\host\card_steps.rs  потолок шагов одной подачи, выполняемых на карте, 65 536 вместо 12 288
+                                            (VICTORY_CARD_STEPS_MOST): в тяжёлых видах подача больше не ждёт карту
+                                            по 30-40 мс за кадр; причины отказов пишутся в журнал в любой сборке
+  crates\victory-gpu\src\host\place.rs       константы, которые копия «на месте» только что записала на карте, читаются
+                                            там же (VICTORY_PLACED_CONSTANTS=1): подача не ждёт карту 30 мс за кадр
+  crates\victory-gpu\src\descriptor\host.rs  запись в журнал, когда не нашлось свободных ячеек дескрипторов; ячейка
+                                            пересчитывает ссылку на ресурс, только когда он сменился
+                                            (VICTORY_SLOT_KEEP_REF=0: как раньше)
+  crates\victory-gpu\src\host.rs (ещё)      при нехватке ячеек дескрипторов отрисовка ждёт одной завершённой подачи,
+                                            а не всех (VICTORY_SLOTS_SHORT_WAIT=0 возвращает прежнее)
+  crates\victory-gpu\src\list\thin.rs       потоки перевода списков отдают накопленные освобождённые ресурсы перед отдыхом
+  crates\victory-gpu\src\shadow.rs        место под «окна» памяти игры на карте держится за ними всю игру
+                                            (VICTORY_CARD_ROOM_FOR_WINDOWS), окно идёт на карту до 97 % бюджета
+  crates\victory-gpu\src\texback.rs        буферы обратного чтения текстур берутся из запаса, а не создаются заново
+  crates\victory-gpu\src\copystat.rs        VICTORY_GPU_TIMING_LINES (только сборка с диагностикой)
+  crates\victory-gpu\src\draw.rs           VICTORY_NO_CASCADES=<номера>: не рисовать названные квадраты (каскады)
+                                            карты теней солнца (запуск «макс. скорость»: 1,2)
+  crates\victory-hle\src\modules\gameinput.rs   мышь как правый стик запасного геймпада, кнопки мыши - курки,
+                                            клавиши Shift, R, пробел, F, Ctrl (перенесено из моей сборки cool_fox)
+                                            поверх раскладки основы «по месту клавиши»
+  crates\victory-hle\src\modules\lifecycle.rs   указатель прячется, пока мышь захвачена; окно может открываться
+                                            позади других (VICTORY_WINDOW_BEHIND=1)
+
+  Добавлено в билде 0.10 (вечер 28.11.2026):
+  crates\victory-gpu\src\texture.rs        VICTORY_TEXTURE_HASH_EVERY=<кадры> (у основы жёстко 8): как часто текстура
+                                            в общей памяти перечитывается и хешируется целиком помимо слежения за
+                                            записью; запуск ставит 24
+  crates\victory-gpu\src\host.rs, shadow.rs, watch.rs   счётчики в журнале в любой сборке: строки <refreshes of
+                                            copies per frame (local count)> и <blocks of view memory the guards
+                                            told as written>; опыты, ВЫКЛЮЧЕННЫЕ по умолчанию (прироста не дали,
+                                            оставлены для проверки другими): VICTORY_GUARD_AHEAD=1|2,
+                                            VICTORY_BESIDE_PARTS=1
+  crates\victory-gpu\src\cores.rs, queue\behind.rs      опыт, выключенный по умолчанию: VICTORY_SUBMIT_CORE=<ядро>
+                                            (отдельное ядро потоку подачи; на 6 ядрах стало хуже)
+
+  НЕ правки кода, а настройки запуска (scripts\play.ps1), найденные 28.11.2026 на RTX 4060:
+    - (0.10) VICTORY_COPY_BESIDE=1 и VICTORY_STORE_BESIDE=1 (у основы выключены): записи игры в защищённые
+      блоки памяти идут мимо защиты; 22,5-23,0 кадра/с против 21,7-22,7 у причала, поток подачи 31,5 мс
+      вместо 34;
+    - (0.10) VICTORY_TEXTURE_HASH_EVERY=24: ещё минус 2 мс работы потока подачи на кадр;
+    - имя файла раннера: у драйвера NVIDIA есть готовый профиль чужой игры для имени victory.exe, под ним
+      драйвер придерживает каждый Present до конца работы карты над кадром (профиль выборок: поток подачи
+      16 % времени стоит в одной и той же функции драйвера); под другим именем Present 0,4 мс вместо 8-10;
+    - VICTORY_CARD_AWAKE=0 (у основы 1): 20,9 кадра/с против 17,6 в одном прогоне по очереди;
+    - VICTORY_FILL_TITLE=1 и VICTORY_PLACED_READS=1 (у основы выключены): планирование шагов на карте
+      1,6 мс вместо 8,9 мс за кадр;
+    - без VICTORY_STREAMLINE_PRESENT и без готовой генерации кадров в обычном запуске.
+
+Изменённые файлы (git diff --stat):
+  crates/victory-gpu/src/copystat.rs          |   4 +-
+  crates/victory-gpu/src/cores.rs             |  68 +++++++++++++++++++
+  crates/victory-gpu/src/descriptor/host.rs   |  65 ++++++++++++++++--
+  crates/victory-gpu/src/draw.rs              | 121 ++++++++++++++++++++++++++++------
+  crates/victory-gpu/src/host.rs              | 539 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-----
+  crates/victory-gpu/src/host/card_steps.rs   |  66 +++++++++++++++++--
+  crates/victory-gpu/src/host/menu.rs         |  58 +++++++++++++++-
+  crates/victory-gpu/src/host/panel.rs        |  17 +++--
+  crates/victory-gpu/src/host/place.rs        | 107 ++++++++++++++++++++++++++++++
+  crates/victory-gpu/src/list/thin.rs         |   3 +
+  crates/victory-gpu/src/queue/behind.rs      |   1 +
+  crates/victory-gpu/src/shadow.rs            |  98 ++++++++++++++++++++++++++-
+  crates/victory-gpu/src/streamline.rs        |  95 ++++++++++++++++++++++----
+  crates/victory-gpu/src/texback.rs           |  53 ++++++++++++++-
+  crates/victory-gpu/src/texture.rs           |  10 ++-
+  crates/victory-gpu/src/titlewrite.rs        |   4 +-
+  crates/victory-gpu/src/watch.rs             | 130 ++++++++++++++++++++++++++++++++++--
+  crates/victory-hle/src/modules/gameinput.rs | 260 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++---------
+  crates/victory-hle/src/modules/lifecycle.rs |  84 +++++++++++++++++++++++
+
+Сборка этого exe: 2026-11-28 23:51:47, release, Rust как в rust-toolchain.toml:
+  cargo build --release --locked -p victory
+SHA-256 runner\LinkoArts-VI.exe: EC8A1339504136B57961FA420A1F96E958651382769993C7B1FA97A6829DA8B6
+Файл раннера назван не victory.exe: под этим именем драйвер NVIDIA применяет готовый профиль чужой игры
+и придерживает показ кадров. Это тот же exe, что собирает cargo (target\release\victory.exe), переименованный.
+
+Настройки запуска (переменные VICTORY_...) - в scripts\play.ps1 этого пакета; они не часть раннера.
+scripts\get-nvidia-sdks.ps1 - сценарий авторов основы, без изменений (GPL-3.0-or-later).
+runner\vcruntime140.dll - распространяемая библиотека Microsoft Visual C++, не часть раннера.
