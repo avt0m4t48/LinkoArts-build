@@ -1295,6 +1295,33 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // Per host copy, the span its picked views cover.
     let mut spans: crate::host::ByCopy<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = Default::default();
     let mut views = 0u32;
+    // Local, 2026-11-29: a slot's entry that holds no pointer a copy can have is left out and
+    // said, with what lies around it. Twice (runs w3 on the merged base and L4 on this one,
+    // about one run in fifty) the process ended right below, in `shadow.clone()`, on an entry
+    // whose pointer was 0x2795bc46d2848a5e: nothing in this file can write such a thing, so
+    // something else wrote into the vector's memory. The entry is forgotten, not dropped.
+    for slot in 0..ranges.0.len() {
+        let Some((shadow, from, to)) = &ranges.0[slot] else { continue };
+        let pointer = std::sync::Arc::as_ptr(shadow) as usize;
+        if (0x1_0000..0x7FFF_FFFF_0000).contains(&pointer) && pointer.is_multiple_of(8) && from <= to {
+            continue;
+        }
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        if SAID.fetch_add(1, Ordering::Relaxed) < 16 {
+            let (lo, hi) = (slot.saturating_sub(3), (slot + 4).min(ranges.0.len()));
+            // SAFETY: the vector's own memory, read as words (an entry is three).
+            let around: Vec<[u64; 3]> = (lo..hi).map(|i| unsafe { std::ptr::read(ranges.0.as_ptr().add(i).cast::<[u64; 3]>()) }).collect();
+            tracing::error!(
+                slot,
+                slots = ranges.0.len(),
+                at = format_args!("{:#x}", ranges.0.as_ptr() as usize + slot * std::mem::size_of::<Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>>()),
+                around = format_args!("{around:x?}"),
+                frame,
+                "an entry of the heap's buffer slots holds no copy's pointer: memory written by something else; the entry is left out"
+            );
+        }
+        std::mem::forget(ranges.0[slot].take());
+    }
     for (shadow, from, to) in ranges.ranges() {
         views += 1;
         let key = std::sync::Arc::as_ptr(shadow) as usize;

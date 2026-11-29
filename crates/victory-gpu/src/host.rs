@@ -587,6 +587,32 @@ fn bury(finished: u64) {
     // references, none the last reference of its resource; 2 to 7 ms a frame.)
     let taken = began.elapsed();
     let n = done.len() as u64;
+    // Local, 2026-11-29: as in `draw::heap_buffer_pass` - a resource whose pointer no object can
+    // have is forgotten and said, with the entries around it. Run kd6b ended right below, in the
+    // release of a resource at 0xb9fcc78a74ab8f4c: the line's memory had been written by
+    // something else.
+    let mut done = done;
+    for i in 0..done.len() {
+        let Retired::Resource(resource) = &done[i].1 else { continue };
+        let pointer = resource.as_raw() as usize;
+        if (0x1_0000..0x7FFF_FFFF_0000).contains(&pointer) && pointer.is_multiple_of(8) {
+            continue;
+        }
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if SAID.fetch_add(1, Ordering::Relaxed) < 16 {
+            let (lo, hi) = (i.saturating_sub(3), (i + 4).min(done.len()));
+            // SAFETY: the vector's own memory, read as words (an entry is three).
+            let around: Vec<[u64; 3]> = (lo..hi).map(|k| unsafe { std::ptr::read(done.as_ptr().add(k).cast::<[u64; 3]>()) }).collect();
+            tracing::error!(
+                entry = i,
+                entries = done.len(),
+                at = format_args!("{:#x}", done.as_ptr() as usize + i * std::mem::size_of::<(u64, Retired)>()),
+                around = format_args!("{around:x?}"),
+                "a retired resource is no object's pointer: memory written by something else; it is left out"
+            );
+        }
+        std::mem::forget(std::mem::replace(&mut done[i].1, Retired::Any(Box::new(()))));
+    }
     let dropping = std::time::Instant::now();
     drop(done);
     let dropped = dropping.elapsed().as_micros() as u64;
