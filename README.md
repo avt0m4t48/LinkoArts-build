@@ -85,6 +85,29 @@ Every local change to the code and every launch setting, with what it measured, 
 
 ---
 
+## LinkoArts Launcher
+
+A window in place of the `.cmd` files. Download `LinkoArts-Launcher.exe` from the release named
+**LinkoArts Launcher** on the [Releases](../../releases) page and start it; nothing is installed.
+
+- It downloads this build by itself and checks it against the SHA-256 GitHub gives for it.
+- The modes are switches: DLSS (off, quality, balanced, performance), frame generation, fewer
+  shadows, a frame cap. It gives the runner exactly what the `.cmd` files do.
+- It prepares the shaders once before the first start, and fetches NVIDIA's DLSS files from
+  NVIDIA's GitHub when you press the button for it.
+- Saves: export to a ZIP, import from one, named checkpoints.
+- It updates the build and itself, and can keep other builds you add yourself.
+
+Saves and the shader cache are the folders the `.cmd` files use, so both ways of starting work
+side by side. The exe is not code-signed: Windows may ask before it starts.
+
+The launcher is a fork of [VILauncher](https://github.com/dazacode/vilauncher)
+(GPL-3.0-or-later), made with its author's leave. Its source is the
+[`launcher`](../../tree/launcher) branch of this repository, and its releases are built from that
+branch by GitHub Actions.
+
+---
+
 ## Quick start
 
 You need: Windows 10/11 x64, an NVIDIA RTX card with 8 GB and a current driver, a CPU with AVX2,
@@ -155,6 +178,8 @@ package as in the release.
 | `docs/README-VIctory-NVIDIA.md` | the base's own README, unchanged |
 | `docs/linkoarts/` | the frame rate chart |
 | `README.ru.md` | this page in Russian |
+| branch [`launcher`](../../tree/launcher) | LinkoArts Launcher's source (another program, with its own history) |
+| branch [`next`](../../tree/next) | this build's changes carried onto VIctory-NVIDIA v2026.11.29.02: it builds, and has **not been run or measured yet** |
 
 The base's commit history is kept whole; the local changes are separate commits on top of it.
 
