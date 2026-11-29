@@ -1,0 +1,157 @@
+name: Runner
+
+# Builds the runner and the whole LinkoArts-build.zip from this repository, so that what a release
+# carries is made by GitHub from the tagged source and on nobody's own PC.
+#
+# A tag v<build> (v0.11) builds, packs and publishes the release (a pre-release, as every test
+# build). Started by hand it builds and packs only: the archive is then the run's artifact.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The version pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+
+      - name: Build the runner
+        run: cargo build --release --locked -p victory
+
+      - name: Pack LinkoArts-build.zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'out\LinkoArts-build'
+          New-Item -ItemType Directory -Force "$stage\scripts", "$stage\runner", "$stage\sources" | Out-Null
+
+          # The launcher of the build, as it is in linkoarts\. Texts are checked out with LF:
+          # the package has them with CRLF, as every build before it had.
+          $leaveOut = 'CHANGES.txt', 'HOW-TO-RUN.en.md', 'RELEASE.md'
+          foreach ($file in Get-ChildItem -LiteralPath linkoarts -File) {
+              if ($leaveOut -contains $file.Name) { continue }
+              $to = Join-Path $stage $file.Name
+              if ($file.Extension -in '.md', '.txt') {
+                  $text = [IO.File]::ReadAllText($file.FullName) -replace "`r`n", "`n" -replace "`n", "`r`n"
+                  [IO.File]::WriteAllText($to, $text, (New-Object Text.UTF8Encoding($true)))
+              } else {
+                  Copy-Item -LiteralPath $file.FullName -Destination $to
+              }
+          }
+          Copy-Item linkoarts\scripts\*.ps1 "$stage\scripts"
+          Copy-Item LICENSE $stage
+
+          # The runner. Not named victory.exe: NVIDIA's driver has a ready profile for that name.
+          Copy-Item target\release\victory.exe "$stage\runner\LinkoArts-VI.exe"
+
+          # Microsoft's C++ runtime the runner is linked to: the redistributable copy of the
+          # build tools, else Windows' own; only with Microsoft's valid signature.
+          $crt = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" -ErrorAction SilentlyContinue |
+              Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { $crt = Get-Item "$env:SystemRoot\System32\vcruntime140.dll" }
+          $signature = Get-AuthenticodeSignature -LiteralPath $crt.FullName
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              throw "vcruntime140.dll at $($crt.FullName) is not signed by Microsoft: $($signature.Status)"
+          }
+          Copy-Item -LiteralPath $crt.FullName -Destination "$stage\runner\vcruntime140.dll"
+          "vcruntime140.dll from $($crt.FullName), version $($crt.VersionInfo.FileVersion)"
+
+          # The source the runner was built from, whole.
+          $commit = (git rev-parse HEAD).Trim()
+          $short = $commit.Substring(0, 7)
+          git archive --format=zip -o "$stage\sources\LinkoArts-build-$short.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+
+          $runner = (Get-FileHash -LiteralPath "$stage\runner\LinkoArts-VI.exe" -Algorithm SHA256).Hash
+          $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $sources = ([IO.File]::ReadAllText((Join-Path $PWD 'linkoarts\CHANGES.txt')) -replace "`r`n", "`n").TrimEnd() + "`n`n" + (@(
+              "Commit:  $commit ($env:GITHUB_REF_NAME)"
+              "Build:   $run"
+              "Source:  LinkoArts-build-$short.zip"
+              "SHA-256 runner\LinkoArts-VI.exe: $runner"
+          ) -join "`n") + "`n"
+          [IO.File]::WriteAllText("$stage\sources\SOURCES.txt", ($sources -replace "`n", "`r`n"), (New-Object Text.UTF8Encoding($true)))
+
+          # Checks: every script parses; nothing of NVIDIA's or of the game inside.
+          foreach ($script in Get-ChildItem "$stage\scripts" -Filter *.ps1) {
+              $errors = $null; $tokens = $null
+              [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count) { throw "$($script.Name): $($errors[0].Message)" }
+          }
+          $bad = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -match '^(sl\.|nvngx)|\.rpf$|scarlett' })
+          if ($bad.Count) { throw "files that must not be in the package: $($bad.Name -join ', ')" }
+          $files = @(Get-ChildItem $stage -Recurse -File)
+          if ($files.Count -lt 20) { throw "the package holds only $($files.Count) files" }
+
+          $zip = Join-Path $PWD 'out\LinkoArts-build.zip'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $true, [Text.Encoding]::UTF8)
+          $archive = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+
+          # Symbols of this exact runner: kept beside the run, not in the package.
+          New-Item -ItemType Directory -Force out\symbols | Out-Null
+          Copy-Item target\release\victory.exe, target\release\victory.pdb out\symbols
+
+          $lines = @(
+              "runner\LinkoArts-VI.exe  SHA-256 ``$runner``"
+              "LinkoArts-build.zip  SHA-256 ``$archive``"
+              "commit ``$commit``, [the build]($run)"
+          )
+          $lines | ForEach-Object { $_; Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- $_" }
+          $body = ([IO.File]::ReadAllText((Join-Path $PWD 'linkoarts\RELEASE.md')) -replace "`r`n", "`n").TrimEnd() + "`n`n---`n`n" + ($lines -join "  `n") + "`n"
+          [IO.File]::WriteAllText((Join-Path $PWD 'out\release-body.md'), $body, (New-Object Text.UTF8Encoding($false)))
+          "$($files.Count) files in the package, $((Get-Item $zip).Length) bytes"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LinkoArts-build
+          path: |
+            out/LinkoArts-build.zip
+            out/release-body.md
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-symbols
+          path: out/symbols/
+          if-no-files-found: error
+          retention-days: 90
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LinkoArts-build
+          path: out
+      - name: The build's number
+        id: build
+        run: echo "number=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: LinkoArts build ${{ steps.build.outputs.number }} (test)
+          body_path: out/release-body.md
+          files: out/LinkoArts-build.zip
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true

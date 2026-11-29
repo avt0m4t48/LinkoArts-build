@@ -3,10 +3,10 @@
 **English** · [Русский](README.ru.md)
 
 **A build of VIctory-NVIDIA tuned and measured for NVIDIA cards with 8 GB of video memory.**
-Test build 0.10 · 2026-11-28 · tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
+Test build 0.11 · 2026-11-30 · tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
 
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
-![build](https://img.shields.io/badge/build-0.10%20test-orange)
+![build](https://img.shields.io/badge/build-0.11%20test-orange)
 ![gpu](https://img.shields.io/badge/GPU-NVIDIA%20RTX%208%20GB-76b900)
 ![os](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
 
@@ -55,7 +55,10 @@ with frame generation 31-33 on screen.
 | 0.5 | 20.9-21.5 | 12.3-12.7 |
 | 0.8 | 20-21 | 16.0-16.1 |
 | 0.9 | 22.4-23.3 | 16.5-17.7 |
-| **0.10** | **23.7-24.9** | 16.3-17.8 |
+| **0.10**, **0.11** | **23.7-24.9** | 16.3-17.8 |
+
+0.11 is 0.10 with one known crash taken away (a damaged entry in the runner's own lists is left out
+and written to the log instead of being used); the frame rate is the same.
 
 **The limit, plainly.** In these scenes the RTX 4060 is 99-100 % busy at full clock, and the
 game's own commands take about 39 ms of card time a frame. That is a ceiling of roughly 25 frames
@@ -156,7 +159,9 @@ blur, interface resolution).
 
 ## Build it yourself
 
-The ready runner is in the release archive; to build it from this repository you need Rust (the
+The ready runner is in the release archive. From 0.11 on, the runner and the archive are built by
+GitHub Actions from the release's tag (`.github/workflows/runner.yml`), not on the author's PC. To
+build it from this repository you need Rust (the
 version is pinned in `rust-toolchain.toml`) and the MSVC build tools with a Windows SDK:
 
 ```powershell

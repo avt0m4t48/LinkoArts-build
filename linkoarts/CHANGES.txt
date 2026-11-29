@@ -1,12 +1,12 @@
-﻿LinkoArts build 0.10 (тестовый) - ИСХОДНИКИ РАННЕРА (runner\LinkoArts-VI.exe)
+﻿LinkoArts build 0.11 (тестовый) - ИСХОДНИКИ РАННЕРА (runner\LinkoArts-VI.exe)
 =======================================================================
 Лицензия: GPL-3.0-or-later (файл LICENSE в корне пакета). Игры и файлов NVIDIA здесь нет.
 
 Откуда:   https://github.com/trustno1-coder/VIctory-NVIDIA  (линия foxhound, ответвление VIctory Marvisak)
-Коммит:   63b902fe1720a5188ee79d94a88c8de0470f6349
-Снимок:   VIctory-NVIDIA-63b902f.zip  - весь исходный код этого коммита (git archive)
-Правки:   local-changes.patch          - местные изменения поверх коммита (git diff HEAD), от 2026-11-29
-          untracked\                   - добавленные файлы (0)
+Основа:   коммит 63b902fe1720a5188ee79d94a88c8de0470f6349
+Здесь:    https://github.com/linkoovosh/LinkoArts-build, тег v0.11 - основа вместе со всеми местными правками
+Снимок:   LinkoArts-build-<коммит>.zip  - весь исходный код этого тега (git archive), из него собран раннер
+Правки отдельно от основы: в репозитории, git diff 63b902f v0.11
 
 Что изменено местно:
   (Основа с билда 0.9 - коммит 63b902f от 28.11.2026. Утечка памяти видов размещённой памяти, возврат
@@ -61,6 +61,18 @@
   crates\victory-gpu\src\cores.rs, queue\behind.rs      опыт, выключенный по умолчанию: VICTORY_SUBMIT_CORE=<ядро>
                                             (отдельное ядро потоку подачи; на 6 ядрах стало хуже)
 
+  Добавлено в билде 0.11 (30.11.2026):
+  crates\victory-gpu\src\host.rs, draw.rs  запись, в которой на месте указателя на ресурс видеокарты лежит
+                                            то, чего указателем быть не может (вне адресов процесса или не
+                                            кратно 8), не используется: она пропускается, а в журнал идёт строка
+                                            ERROR с соседними значениями (<a retired resource is no object's
+                                            pointer>, <an entry of the heap's buffer slots holds no copy's
+                                            pointer>). Раньше раннер падал на ней с 0xc0000005. Откуда берётся
+                                            такая запись, не установлено
+  crates\victory-gpu\src\host\lean.rs, host.rs   опыт, ВЫКЛЮЧЕННЫЙ по умолчанию: VICTORY_CARD_COMPARE_EVERY=<D>
+                                            (сверка копий на карте читает диапазон целиком раз в D подач; взято
+                                            из ответвления VI-BR-PORT того же кода, GPL-3.0)
+
   НЕ правки кода, а настройки запуска (scripts\play.ps1), найденные 28.11.2026 на RTX 4060:
     - (0.10) VICTORY_COPY_BESIDE=1 и VICTORY_STORE_BESIDE=1 (у основы выключены): записи игры в защищённые
       блоки памяти идут мимо защиты; 22,5-23,0 кадра/с против 21,7-22,7 у причала, поток подачи 31,5 мс
@@ -74,33 +86,37 @@
       1,6 мс вместо 8,9 мс за кадр;
     - без VICTORY_STREAMLINE_PRESENT и без готовой генерации кадров в обычном запуске.
 
-Изменённые файлы (git diff --stat):
+Изменённые файлы против основы (git diff --stat 63b902f):
   crates/victory-gpu/src/copystat.rs          |   4 +-
-  crates/victory-gpu/src/cores.rs             |  68 +++++++++++++++++++
-  crates/victory-gpu/src/descriptor/host.rs   |  65 ++++++++++++++++--
-  crates/victory-gpu/src/draw.rs              | 121 ++++++++++++++++++++++++++++------
-  crates/victory-gpu/src/host.rs              | 539 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-----
-  crates/victory-gpu/src/host/card_steps.rs   |  66 +++++++++++++++++--
-  crates/victory-gpu/src/host/menu.rs         |  58 +++++++++++++++-
-  crates/victory-gpu/src/host/panel.rs        |  17 +++--
-  crates/victory-gpu/src/host/place.rs        | 107 ++++++++++++++++++++++++++++++
+  crates/victory-gpu/src/cores.rs             |  68 ++++++++++++
+  crates/victory-gpu/src/descriptor/host.rs   |  65 +++++++++++-
+  crates/victory-gpu/src/draw.rs              | 148 ++++++++++++++++++++++----
+  crates/victory-gpu/src/host.rs              | 840 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++--------
+  crates/victory-gpu/src/host/card_steps.rs   |  66 +++++++++++-
+  crates/victory-gpu/src/host/lean.rs         | 299 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+  crates/victory-gpu/src/host/menu.rs         |  58 ++++++++++-
+  crates/victory-gpu/src/host/panel.rs        |  17 +--
+  crates/victory-gpu/src/host/place.rs        | 107 +++++++++++++++++++
   crates/victory-gpu/src/list/thin.rs         |   3 +
   crates/victory-gpu/src/queue/behind.rs      |   1 +
-  crates/victory-gpu/src/shadow.rs            |  98 ++++++++++++++++++++++++++-
-  crates/victory-gpu/src/streamline.rs        |  95 ++++++++++++++++++++++----
-  crates/victory-gpu/src/texback.rs           |  53 ++++++++++++++-
-  crates/victory-gpu/src/texture.rs           |  10 ++-
+  crates/victory-gpu/src/shadow.rs            |  98 +++++++++++++++++-
+  crates/victory-gpu/src/streamline.rs        |  95 ++++++++++++++---
+  crates/victory-gpu/src/texback.rs           |  53 +++++++++-
+  crates/victory-gpu/src/texture.rs           |  10 +-
   crates/victory-gpu/src/titlewrite.rs        |   4 +-
-  crates/victory-gpu/src/watch.rs             | 130 ++++++++++++++++++++++++++++++++++--
-  crates/victory-hle/src/modules/gameinput.rs | 260 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++---------
-  crates/victory-hle/src/modules/lifecycle.rs |  84 +++++++++++++++++++++++
+  crates/victory-gpu/src/watch.rs             | 130 +++++++++++++++++++++--
+  crates/victory-hle/src/modules/gameinput.rs | 260 ++++++++++++++++++++++++++++++++++++++++------
+  crates/victory-hle/src/modules/lifecycle.rs |  84 +++++++++++++++
 
-Сборка этого exe: 2026-11-28 23:51:47, release, Rust как в rust-toolchain.toml:
+Сборка этого exe: GitHub Actions, сценарий .github\workflows\runner.yml этого репозитория, из тега v0.11,
+release, Rust как в rust-toolchain.toml:
   cargo build --release --locked -p victory
-SHA-256 runner\LinkoArts-VI.exe: EC8A1339504136B57961FA420A1F96E958651382769993C7B1FA97A6829DA8B6
+Коммит, ссылка на сборку и SHA-256 exe дописаны в конец этого файла в архиве (sources\SOURCES.txt)
+и стоят в описании релиза.
 Файл раннера назван не victory.exe: под этим именем драйвер NVIDIA применяет готовый профиль чужой игры
 и придерживает показ кадров. Это тот же exe, что собирает cargo (target\release\victory.exe), переименованный.
 
 Настройки запуска (переменные VICTORY_...) - в scripts\play.ps1 этого пакета; они не часть раннера.
 scripts\get-nvidia-sdks.ps1 - сценарий авторов основы, без изменений (GPL-3.0-or-later).
-runner\vcruntime140.dll - распространяемая библиотека Microsoft Visual C++, не часть раннера.
+runner\vcruntime140.dll - распространяемая библиотека Microsoft Visual C++ (с машины сборки GitHub,
+                          подпись Microsoft проверена сценарием сборки), не часть раннера.

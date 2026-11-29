@@ -2,7 +2,7 @@
 
 [Русская инструкция](КАК%20ЗАПУСТИТЬ.txt) · [Полное руководство (русский)](README.md)
 
-Test build 0.10 for NVIDIA cards with 8 GB of video memory. This is a runner (a compatibility
+Test build 0.11 for NVIDIA cards with 8 GB of video memory. This is a runner (a compatibility
 layer) that starts your own copy of the game. The game itself is not in the archive.
 
 The start files have Russian names; this page says which is which. The messages the scripts
@@ -32,7 +32,7 @@ print are in Russian too.
    It takes 2-5 minutes with the processor fully loaded. A normal end is a green line and, above
    it, `25756 shaders in the cache, 229 do not translate` (229 is as it should be).
    Repeat it only after the runner (`runner\LinkoArts-VI.exe`) is replaced by a build with
-   another shader translator; 0.10 uses the same cache as 0.9.
+   another shader translator; 0.11 and 0.10 use the same cache as 0.9.
 
 3. **Once, optional:** `Скачать DLSS (один раз).cmd` (Download DLSS, once) — about 70 MB of
    libraries from NVIDIA's GitHub. With DLSS the game is 4 frames a second faster; it works
@@ -88,6 +88,8 @@ print are in Russian too.
 - Windows may ask about an unknown publisher at the first start: the file is not signed.
 - Frame generation works only while the game's window is active, and only from about 12-13 real
   frames a second up; below that NVIDIA's library resets it and shows none of its frames.
+- It is a test build: the game can close by itself (`exception 0xc0000005` in the log). Save
+  often. 0.11 takes away one known cause of that; others may remain.
 
 ## If something goes wrong
 
