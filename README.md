@@ -184,7 +184,7 @@ package as in the release.
 | `docs/linkoarts/` | the frame rate chart |
 | `README.ru.md` | this page in Russian |
 | branch [`launcher`](../../tree/launcher) | LinkoArts Launcher's source (another program, with its own history) |
-| branch [`next`](../../tree/next) | this build's changes carried onto VIctory-NVIDIA v2026.11.29.02: it builds, and has **not been run or measured yet** |
+| branch [`next`](../../tree/next) | this build's changes carried onto VIctory-NVIDIA v2026.11.29.04: GitHub compiles it at every push, and it has **not been run or measured yet** |
 
 The base's commit history is kept whole; the local changes are separate commits on top of it.
 
