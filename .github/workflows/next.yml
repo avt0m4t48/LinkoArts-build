@@ -1,0 +1,45 @@
+name: Next
+
+# Compiles the `next` branch (the LinkoArts build's changes on the newer VIctory-NVIDIA) on GitHub,
+# so that it is known to build without anyone's own PC. The exe and its symbols are the run's
+# artifacts; nothing is published, and the branch has not been run or measured.
+
+on:
+  push:
+    branches: [next]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: next-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The version pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+
+      - name: Build the runner
+        run: cargo build --release --locked -p victory
+
+      - name: Its SHA-256
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target\release\victory.exe -Algorithm SHA256).Hash
+          "victory.exe SHA-256 $hash"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "victory.exe SHA-256 ``$hash``"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victory-next
+          path: |
+            target/release/victory.exe
+            target/release/victory.pdb
+          if-no-files-found: error
+          retention-days: 30
