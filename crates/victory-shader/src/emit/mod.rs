@@ -626,6 +626,7 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 
 mod mesh_link;
 pub use mesh_link::{link_mesh, link_pixel, mesh_link_enabled, mesh_requires_link};
+mod water_light_writers;
 mod water_tile_append;
 
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
@@ -648,6 +649,14 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         })?;
     if lower::host_max_wave() == 32 && c.digest == water_tile_append::CONTAINER_ID {
         water_tile_append::rewrite(&mut native)?;
+        // (After the rewrite: its fingerprint is of the program as built; the class test at
+        // 0x6a0 lies before the bodies it rewrites.)
+        if water_tile_append::local_plain() {
+            water_tile_append::local_to_plain(&mut native)?;
+        }
+    }
+    if lower::host_max_wave() == 32 && water_light_writers::on() {
+        water_light_writers::rewrite(&c.digest, &mut native);
     }
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
@@ -1352,7 +1361,7 @@ fn safe_single_wave_widen(
 /// translates it, with `VICTORY_WAVE_WIDE` unset. Off for every other program: that form puts
 /// group barriers inside branches and loops (see [`emit_once`]).
 fn wide_by_default(digest: &[u8; 16], threads: u32) -> bool {
-    const GROUPS_OF_64: [[u8; 16]; 17] = [
+    const GROUPS_OF_64: [[u8; 16]; 18] = [
         [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1],
         [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c],
         [0x24, 0x12, 0x6c, 0x14, 0xdc, 0x76, 0x19, 0xb0, 0x82, 0xef, 0x57, 0x12, 0x96, 0x03, 0x88, 0x90],
@@ -1367,6 +1376,13 @@ fn wide_by_default(digest: &[u8; 16], threads: u32) -> bool {
         [0x27, 0x7f, 0x65, 0x9e, 0x06, 0xf0, 0x2b, 0xa2, 0x68, 0x5a, 0xff, 0x1d, 0x0d, 0xf0, 0x3f, 0x5e],
         [0x4f, 0xa5, 0x83, 0x20, 0xd7, 0x61, 0xbf, 0x55, 0x81, 0x20, 0xf9, 0x2c, 0x19, 0xd3, 0x84, 0xaa],
         [0xe4, 0x91, 0x94, 0x2b, 0xdc, 0xb5, 0x01, 0x47, 0x3a, 0x9a, 0x4a, 0x00, 0xa0, 0xbd, 0x59, 0x33],
+        // The fourth of the GPU particle emitters from models
+        // (`_AttachMesh` beside `GpuParticleEmit:CS_Emit_Dynamic_Model_Skinned` in
+        // foxhound's list, pipeline hash 407eca669212d400; the other three are the first,
+        // second and fourth of the four above): the same shape, refused otherwise and its dispatches dropped
+        // every frame. From readmet3xt-lab/foxhound 4ec928a6, where widened it
+        // translates (2 branches taken wave-wide); not yet seen in a run of this tree.
+        [0x37, 0x0e, 0x87, 0xce, 0x06, 0x2b, 0x9a, 0x4d, 0xed, 0x2a, 0xa7, 0x90, 0xf9, 0xea, 0x6b, 0xfd],
         // CS_CollisionRaytraced
         [0xd3, 0x2c, 0xbc, 0xbf, 0xff, 0x6a, 0x0c, 0x04, 0x80, 0xb5, 0x06, 0xd8, 0xf7, 0xd6, 0x58, 0xf9],
         // The trees' instance culling (`InstanceCulling:CS_Tree_BatchCull`, its
