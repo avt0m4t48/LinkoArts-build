@@ -2155,8 +2155,8 @@ impl Staging {
         if alone && !exact && last.hash.is_some() {
             return 0;
         }
-        if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
-            if !exact && last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked) {
+        if !alone && let Some((now, changed)) = waited(1, || crate::watch::writes_since(start, start + size, false, last.asked)) {
+            if !exact && last.asked != 0 && !changed {
                 return 0;
             }
             last.asked = now;
@@ -2187,7 +2187,7 @@ impl Staging {
         let mut seen = false;
         if !alone
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
-            && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
+            && let Some((now, changed)) = waited(1, || crate::watch::writes_since(start, start + size, true, last.asked))
         {
             // (`VICTORY_TEXTURE_HASH_EVERY=<frames>`, local: 8 unless given.
             // At the dock 314 textures a frame are looked at and 30 MB of
@@ -2196,7 +2196,7 @@ impl Staging {
             let hash_every = *HASH_EVERY.get_or_init(|| {
                 std::env::var("VICTORY_TEXTURE_HASH_EVERY").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(8, |n| n.clamp(1, 1024))
             });
-            let unwritten = last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked);
+            let unwritten = last.asked != 0 && !changed;
             last.asked = now;
             let frame = crate::frame::current();
             let turn = frame
