@@ -2,7 +2,10 @@
 
 [Русская инструкция](КАК%20ЗАПУСТИТЬ.txt) · [Полное руководство (русский)](README.md)
 
-Test build 0.10 for NVIDIA cards with 8 GB of video memory. This is a runner (a compatibility
+Test build 0.12 for NVIDIA cards with 8 GB of video memory. **0.12 is the first build on a new
+base (VIctory-NVIDIA v2026.11.29.05) and was not started in the game before its release:** its
+frame rate is not measured, shaders have to be prepared again, and the controls are the base's
+own. If it does not start or runs worse, go back to 0.11 (its shader cache is left untouched). This is a runner (a compatibility
 layer) that starts your own copy of the game. The game itself is not in the archive.
 
 The start files have Russian names; this page says which is which. The messages the scripts
@@ -31,8 +34,8 @@ print are in Russian too.
 2. **Once**, double-click `Подготовка шейдеров (один раз).cmd` (Prepare shaders, once).
    It takes 2-5 minutes with the processor fully loaded. A normal end is a green line and, above
    it, `25756 shaders in the cache, 229 do not translate` (229 is as it should be).
-   Repeat it only after the runner (`runner\LinkoArts-VI.exe`) is replaced by a build with
-   another shader translator; 0.10 uses the same cache as 0.9.
+   **Do it again after any earlier build (0.11 and older):** 0.12 has another shader translator
+   and a cache folder of its own. The number of shaders in that line may differ.
 
 3. **Once, optional:** `Скачать DLSS (один раз).cmd` (Download DLSS, once) — about 70 MB of
    libraries from NVIDIA's GitHub. With DLSS the game is 4 frames a second faster; it works
@@ -62,20 +65,24 @@ print are in Russian too.
 | Keys | Action |
 |---|---|
 | `W A S D` | move |
-| mouse (click in the window first; `F2` lets the mouse go), or `I J K L` | camera |
-| left / right mouse button, or `C` / `Z` | right / left trigger |
-| `Enter` or `Shift` | A |
-| `Backspace` or `R` | B |
-| `X` or `Space` | X |
-| `Y` or `F` | Y |
-| `Q` / `E` | bumpers |
-| `Ctrl` / `H` | stick clicks |
+| mouse (click in the window first; `F9` lets the mouse go) | camera |
+| left / right mouse button | fire (right trigger) / aim (left trigger) |
+| `Space` or `Enter` | A |
+| `R` or `Backspace` | B |
+| `X` / `Y` | X / Y |
+| `Q` / `E` | bumpers (`Q` is the wheel; the mouse wheel steps through it) |
+| `Shift` or `F` / `Ctrl`, `H` or the middle button | left / right stick click |
 | arrows | D-pad |
 | `Esc` | menu |
 | `Tab` | view |
-| `F1` | settings menu |
+| `F1` | settings menu (key bindings are there too) |
 | `F3` | panel with the frame rate |
-| `F5` / `F6` / `F7` | frame generation off / x2 / more (where it was started ready) |
+| `F5` / `F6` | frame generation off / x2 (where it was started ready) |
+| `[` / `]` | mouse sensitivity down / up |
+| `F7` / `F8` | the base's own keys: let go of what the runner keeps in memory (`F7` with a long hitch) |
+
+These are the base's own controls (native mouse and keyboard); they were not tried in the game on
+this build. Driving: `W` throttle, `S` brake and reverse, `A` / `D` steer, `E` handbrake.
 
 ## What to expect
 
@@ -88,6 +95,8 @@ print are in Russian too.
 - Windows may ask about an unknown publisher at the first start: the file is not signed.
 - Frame generation works only while the game's window is active, and only from about 12-13 real
   frames a second up; below that NVIDIA's library resets it and shows none of its frames.
+- It is a test build: the game can close by itself (`exception 0xc0000005` in the log). Save
+  often. The guard of 0.11 against one known cause of that is in 0.12 too; others may remain.
 
 ## If something goes wrong
 

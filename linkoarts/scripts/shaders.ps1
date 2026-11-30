@@ -6,7 +6,7 @@
 #   Подготовка шейдеров (один раз).cmd -Dry      ничего не запускает, только печатает
 param(
     [string]$Game = "",
-    [string]$Cache = "$env:LOCALAPPDATA\VIctory\cache-victory-nvidia-b2",
+    [string]$Cache = "$env:LOCALAPPDATA\VIctory\cache-victory-nvidia-b3",
     [switch]$Dry
 )
 . (Join-Path $PSScriptRoot "common.ps1")

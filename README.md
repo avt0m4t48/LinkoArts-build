@@ -3,10 +3,10 @@
 **English** · [Русский](README.ru.md)
 
 **A build of VIctory-NVIDIA tuned and measured for NVIDIA cards with 8 GB of video memory.**
-Test build 0.10 · 2026-11-28 · tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
+Test build 0.12 · 2026-11-30 · the first build on a new base, **not started in the game before its release**; builds up to 0.11 were tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
 
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
-![build](https://img.shields.io/badge/build-0.10%20test-orange)
+![build](https://img.shields.io/badge/build-0.12%20test-orange)
 ![gpu](https://img.shields.io/badge/GPU-NVIDIA%20RTX%208%20GB-76b900)
 ![os](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4)
 
@@ -55,7 +55,17 @@ with frame generation 31-33 on screen.
 | 0.5 | 20.9-21.5 | 12.3-12.7 |
 | 0.8 | 20-21 | 16.0-16.1 |
 | 0.9 | 22.4-23.3 | 16.5-17.7 |
-| **0.10** | **23.7-24.9** | 16.3-17.8 |
+| **0.10**, **0.11** | **23.7-24.9** | 16.3-17.8 |
+| 0.12 (new base) | not measured | not measured |
+
+0.11 is 0.10 with one known crash taken away (a damaged entry in the runner's own lists is left out
+and written to the log instead of being used); the frame rate is the same.
+
+0.12 carries this build's changes onto VIctory-NVIDIA v2026.11.29.05, about 1,700 of its authors'
+changes past the base of 0.9-0.11. It was compiled by GitHub and **not started in the game before
+its release**: its frame rate is not measured (an earlier state of that base measured slower than
+0.10 on the same PC), the controls are the base's own, and shaders have to be prepared again. Build
+0.11 stays on the releases page.
 
 **The limit, plainly.** In these scenes the RTX 4060 is 99-100 % busy at full clock, and the
 game's own commands take about 39 ms of card time a frame. That is a ceiling of roughly 25 frames
@@ -82,6 +92,29 @@ are off whose results nothing in this build reads (geometry prepared for ray tra
 
 Every local change to the code and every launch setting, with what it measured, is listed in
 [linkoarts/CHANGES.txt](linkoarts/CHANGES.txt) (in Russian).
+
+---
+
+## LinkoArts Launcher
+
+A window in place of the `.cmd` files. Download `LinkoArts-Launcher.exe` from the release named
+**LinkoArts Launcher** on the [Releases](../../releases) page and start it; nothing is installed.
+
+- It downloads this build by itself and checks it against the SHA-256 GitHub gives for it.
+- The modes are switches: DLSS (off, quality, balanced, performance), frame generation, fewer
+  shadows, a frame cap. It gives the runner exactly what the `.cmd` files do.
+- It prepares the shaders once before the first start, and fetches NVIDIA's DLSS files from
+  NVIDIA's GitHub when you press the button for it.
+- Saves: export to a ZIP, import from one, named checkpoints.
+- It updates the build and itself, and can keep other builds you add yourself.
+
+Saves and the shader cache are the folders the `.cmd` files use, so both ways of starting work
+side by side. The exe is not code-signed: Windows may ask before it starts.
+
+The launcher is a fork of [VILauncher](https://github.com/dazacode/vilauncher)
+(GPL-3.0-or-later), made with its author's leave. Its source is the
+[`launcher`](../../tree/launcher) branch of this repository, and its releases are built from that
+branch by GitHub Actions.
 
 ---
 
@@ -133,7 +166,9 @@ blur, interface resolution).
 
 ## Build it yourself
 
-The ready runner is in the release archive; to build it from this repository you need Rust (the
+The ready runner is in the release archive. From 0.11 on, the runner and the archive are built by
+GitHub Actions from the release's tag (`.github/workflows/runner.yml`), not on the author's PC. To
+build it from this repository you need Rust (the
 version is pinned in `rust-toolchain.toml`) and the MSVC build tools with a Windows SDK:
 
 ```powershell
@@ -151,10 +186,12 @@ package as in the release.
 | Path | What is there |
 |---|---|
 | `linkoarts/` | the build's launcher: start files, scripts, manuals, the list of changes |
-| `crates/`, `apps/`, `xtask/` | the runner's source: the VIctory-NVIDIA base (commit `63b902f`) with the local changes |
+| `crates/`, `apps/`, `xtask/` | the runner's source: the VIctory-NVIDIA base (commit `41adb551`, v2026.11.29.05; `63b902f` up to build 0.11) with the local changes |
 | `docs/README-VIctory-NVIDIA.md` | the base's own README, unchanged |
 | `docs/linkoarts/` | the frame rate chart |
 | `README.ru.md` | this page in Russian |
+| branch [`launcher`](../../tree/launcher) | LinkoArts Launcher's source (another program, with its own history) |
+| branch [`next`](../../tree/next) | where this build's changes are carried onto newer VIctory-NVIDIA code and compiled by GitHub at every push; build 0.12 was made from it |
 
 The base's commit history is kept whole; the local changes are separate commits on top of it.
 

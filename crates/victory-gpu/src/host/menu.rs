@@ -33,7 +33,7 @@ use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_F5, VK_F6, VK_F7, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_F5, VK_F6, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -795,7 +795,7 @@ fn watch_keys() {
     static WATCH: std::sync::Once = std::sync::Once::new();
     WATCH.call_once(|| {
         let _ = std::thread::Builder::new().name("settings menu keys".into()).spawn(|| {
-            const WATCHED: [u16; 10] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_F5, VK_F6, VK_F7];
+            const WATCHED: [u16; 9] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_F5, VK_F6];
             let mut was = [false; WATCHED.len()];
             loop {
                 std::thread::sleep(Duration::from_millis(10));
@@ -1472,23 +1472,16 @@ impl Menu {
             }
             // Local, 2026-11-28 (the user asked for it, "in every build"): frame generation
             // from the keyboard, with the menu open or not. F5: off; F6: on, two frames shown
-            // for each one rendered; F7: three, of which the driver gives what the card does
-            // (an RTX 40 shows two). Only where it was made ready at the start
+            // for each one rendered. (F7 asked for three until build 0.12: on this base F7 is
+            // the base's own key, a hard flush of what the host keeps, so more than two is
+            // asked in the F1 menu.) Only where it was made ready at the start
             // (`VICTORY_FRAMEGEN=1`, `VICTORY_FRAMEGEN_X=0` for "ready, off"): the swap chain
             // has to be Streamline's from the first present.
-            if matches!(vk, VK_F5 | VK_F6 | VK_F7) {
-                let times = match vk {
-                    VK_F5 => 0,
-                    VK_F6 => 2,
-                    _ => 3,
-                };
+            if matches!(vk, VK_F5 | VK_F6) {
+                let times = if vk == VK_F5 { 0 } else { 2 };
                 if crate::streamline::framegen_live() {
                     crate::streamline::set_framegen(times);
-                    self.note = match times {
-                        0 => "FRAME GENERATION OFF (F5)".to_owned(),
-                        2 => "FRAME GENERATION ON 2X (F6)".to_owned(),
-                        _ => "FRAME GENERATION ON 3X IF THE CARD CAN (F7)".to_owned(),
-                    };
+                    self.note = if times == 0 { "FRAME GENERATION OFF (F5)".to_owned() } else { "FRAME GENERATION ON 2X (F6)".to_owned() };
                 } else {
                     tracing::warn!(times, "frame generation asked by a key, but it was not made ready at the start (VICTORY_FRAMEGEN=1 with DLSS and NVIDIA's files)");
                     self.note = "FRAME GENERATION IS NOT READY IN THIS RUN".to_owned();
