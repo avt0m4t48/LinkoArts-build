@@ -1854,6 +1854,47 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let mut spans: crate::host::ByCopy<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> =
         std::collections::HashMap::with_capacity_and_hasher(*last_spans, Default::default());
     let mut views = 0u32;
+    // Local, 2026-11-29: a slot's entry that holds no pointer a copy can have is left out and
+    // said, with what lies around it. Twice (runs w3 on the merged base and L4 on the older
+    // one, about one run in fifty) the process ended right below, in `shadow.clone()`, on an
+    // entry whose pointer was 0x2795bc46d2848a5e: nothing in this file can write such a thing,
+    // so something else wrote into the vector's memory. The entry is forgotten, not dropped.
+    let mut at = ranges.dense.len();
+    while at > 0 {
+        at -= 1;
+        let (slot, (shadow, from, to)) = &ranges.dense[at];
+        let pointer = std::sync::Arc::as_ptr(shadow) as usize;
+        if (0x1_0000..0x7FFF_FFFF_0000).contains(&pointer) && pointer.is_multiple_of(8) && from <= to {
+            continue;
+        }
+        let slot = *slot as usize;
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        if SAID.fetch_add(1, Ordering::Relaxed) < 16 {
+            let (lo, hi) = (at.saturating_sub(3), (at + 4).min(ranges.dense.len()));
+            let around: Vec<(u32, usize, u64, u64)> =
+                ranges.dense[lo..hi].iter().map(|(slot, (shadow, from, to))| (*slot, std::sync::Arc::as_ptr(shadow) as usize, *from, *to)).collect();
+            tracing::error!(
+                entry = at,
+                entries = ranges.dense.len(),
+                at = format_args!("{:#x}", ranges.dense.as_ptr() as usize + at * std::mem::size_of::<(u32, (std::sync::Arc<crate::shadow::Shadow>, u64, u64))>()),
+                around = format_args!("{around:x?}"),
+                frame,
+                "an entry of the heap's buffer slots holds no copy's pointer: memory written by something else; the entry is left out"
+            );
+        }
+        std::mem::forget(ranges.dense.swap_remove(at));
+        // (Its slot number may be as wrong as its pointer: only a slot that names it.)
+        if let Some(index) = ranges.index.get_mut(slot)
+            && *index == at as u32
+        {
+            *index = u32::MAX;
+        }
+        if let Some(moved) = ranges.dense.get(at).map(|entry| entry.0 as usize)
+            && let Some(index) = ranges.index.get_mut(moved)
+        {
+            *index = at as u32;
+        }
+    }
     for (shadow, from, to) in ranges.ranges() {
         views += 1;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
