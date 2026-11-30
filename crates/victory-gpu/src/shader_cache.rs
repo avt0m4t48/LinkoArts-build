@@ -937,6 +937,8 @@ mod tests {
             "VICTORY_BVH_NO_HIT",
             "VICTORY_BVH_BUILDER",
             "VICTORY_RDNA_FLOAT",
+            // (`host_rdna` gives its bits on an NVIDIA host.)
+            "VICTORY_HOST_FLOAT",
             // #404: keyed only when on, beside VICTORY_BVH_NO_HIT.
             "VICTORY_PORT_CBV",
         ];
