@@ -3,7 +3,7 @@
 **English** · [Русский](README.ru.md)
 
 **A build of VIctory-NVIDIA tuned and measured for NVIDIA cards with 8 GB of video memory.**
-Test build 0.12 · 2026-11-30 · the first build on a new base, **not started in the game before its release**; builds up to 0.11 were tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
+Test build 0.12 · 2026-11-30 · the first build on a new base, **only started briefly on one PC before its release, not measured**; builds up to 0.11 were tested on an RTX 4060 8 GB + Ryzen 5 7500F, 32 GB
 
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 ![build](https://img.shields.io/badge/build-0.12%20test-orange)
@@ -62,7 +62,7 @@ with frame generation 31-33 on screen.
 and written to the log instead of being used); the frame rate is the same.
 
 0.12 carries this build's changes onto VIctory-NVIDIA v2026.11.29.05, about 1,700 of its authors'
-changes past the base of 0.9-0.11. It was compiled by GitHub and **not started in the game before
+changes past the base of 0.9-0.11. It was compiled by GitHub and **only started briefly on one PC before
 its release**: its frame rate is not measured (an earlier state of that base measured slower than
 0.10 on the same PC), the controls are the base's own, and shaders have to be prepared again. Build
 0.11 stays on the releases page.

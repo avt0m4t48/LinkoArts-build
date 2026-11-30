@@ -2,8 +2,9 @@
 
 A test build for NVIDIA cards with 8 GB.
 
-> **0.12 is the first build on a new base, and it was not started in the game before this release.**
-> The code is compiled by GitHub Actions and the package's scripts were checked against it, no more.
+> **0.12 is the first build on a new base. Before this release it was only started briefly on one
+> PC (RTX 4060 8 GB): it starts, and nothing more is known.** No frame rate was measured and no
+> long play was made on it.
 > If it does not start or runs worse for you, build 0.11 is on this page too: its shader cache is
 > left untouched.
 
@@ -48,8 +49,9 @@ The archive contains no game files and no NVIDIA files. The runner `runner\Linko
 
 Тестовый билд для видеокарт NVIDIA с 8 ГБ.
 
-> **0.12 — первый билд на новой основе, и до выпуска он в игре не запускался.** Код скомпилирован
-> GitHub Actions, скрипты пакета с ним сверены, и только. Если он не запустится или окажется хуже,
+> **0.12 — первый билд на новой основе. До выпуска он только коротко запущен на одном ПК
+> (RTX 4060 8 ГБ): запускается, и больше о нём ничего не известно.** Скорость не замерялась, долгой
+> игры на нём не было. Если он не запустится или окажется хуже,
 > билд 0.11 лежит на этой же странице: его кэш шейдеров этот билд не трогает.
 
 ### Что нового в 0.12

@@ -3,7 +3,7 @@
 [Русская инструкция](КАК%20ЗАПУСТИТЬ.txt) · [Полное руководство (русский)](README.md)
 
 Test build 0.12 for NVIDIA cards with 8 GB of video memory. **0.12 is the first build on a new
-base (VIctory-NVIDIA v2026.11.29.05) and was not started in the game before its release:** its
+base (VIctory-NVIDIA v2026.11.29.05) and was only started briefly on one PC before its release:** its
 frame rate is not measured, shaders have to be prepared again, and the controls are the base's
 own. If it does not start or runs worse, go back to 0.11 (its shader cache is left untouched). This is a runner (a compatibility
 layer) that starts your own copy of the game. The game itself is not in the archive.
