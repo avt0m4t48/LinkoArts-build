@@ -3305,10 +3305,17 @@ fn guard_parts(start: usize, end: usize) -> Option<Vec<(usize, u16)>> {
             let dirty = g.clean.word(word) & BESIDE.word(word) & in_word(word * 64, first, last);
             for bit in BitsOf(dirty) {
                 let block = word * 64 + bit;
+                // (Local: with its parts, as the longer way below tells a clean
+                // block: those the puts named, if they named any.)
+                let mut put = WHOLE;
                 if BESIDE.take(block) {
                     put_count(block).store(0, std::sync::atomic::Ordering::Relaxed);
+                    let named = BESIDE_PARTS.take(block);
+                    if named != 0 && parts_beside() {
+                        put = named;
+                    }
                 }
-                written.push(block);
+                written.push((block, put));
             }
         }
         drop(g);

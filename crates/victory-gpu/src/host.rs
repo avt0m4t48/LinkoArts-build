@@ -17478,8 +17478,6 @@ impl Host {
                 video,
             );
             let called = crate::streamline::present_called(&presenting);
-            // (Local: how long the call takes, for the frame-rate lines.)
-            let presented = std::time::Instant::now();
             let shown = if let Some(own) = p.own.as_mut() {
                 own.hand(&self.queue, &p.swap_chain, &back, p.presents_tearing, frame);
                 windows::core::HRESULT(0)
