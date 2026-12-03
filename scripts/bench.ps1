@@ -161,7 +161,7 @@ $metrics = @(
     @{ key = 'fps'; head = 'fps' },
     @{ key = 'ms'; head = 'ms/frame' },
     @{ key = 'prep'; head = 'preparing' },
-    @{ key = 'gpu'; head = 'GPU' },
+    @{ key = 'gpu'; head = 'submit/settle ms' },
     @{ key = 'back'; head = 'copying back' },
     @{ key = 'draws'; head = 'draws' },
     @{ key = 'dropped'; head = 'dropped' },
@@ -172,8 +172,8 @@ $fields = 'fps', 'ms', 'prep', 'copyms', 'texms', 'gpu', 'back', 'draws', 'dropp
 # second's frames, and its text goes on after "being made)").
 $lineRe = [regex]('^(?<ts>\S+Z)\s+INFO victory_gpu::host: (?<fps>[\d.]+) fps, (?<ms>[\d.]+) ms/frame ' +
     '\((?<prep>[\d.]+) preparing: copies (?<copyms>[\d.]+) ms [\d.]+ MB, textures (?<texms>[\d.]+) ms [\d.]+ MB; ' +
-    '(?<gpu>[\d.]+) on the GPU; (?<back>[\d.]+) copying back [\d.]+ MB\), (?<draws>\d+) draws/frame, ' +
-    'dropped (?<dropped>\d+) without a host pipeline \((?<making>\d+) being made\)')
+    '(?<gpu>[\d.]+)(?: on the GPU| ms submitting/settling wall time); (?<back>[\d.]+) copying back [\d.]+ MB\), (?<draws>\d+) draws/frame, ' +
+    'dropped (?<dropped>\d+) (?:draws or dispatches|without a host pipeline) \((?<making>\d+) being made\)')
 $worldDraws = 500
 # The frame log's line of every frame's length (diagnostics builds).
 # (host.rs `FrameTimes::line`: every 5 s, lengths in tenths of a millisecond.)
@@ -213,6 +213,7 @@ function Show-Compare([string[]]$dirs) {
     ''
     'Medians of the 5-second frame lines in each run''s window; the ms columns are per frame; fps are frames the title renders.'
     'p99 frame time: the 99th percentile of every frame''s time in the window (frame log); 1 % low fps = 1000 / p99 ms.'
+    'Submit/settle ms: CPU wall time spent submitting and settling work, including fence and relay waits.'
     'GPU busy % and VRAM: window means of nvidia-smi samples (a busy share says nothing about the limit by itself).'
     ''
     # The same runs band by band: fps of the median frame line in each.
