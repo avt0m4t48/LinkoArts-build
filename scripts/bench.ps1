@@ -156,7 +156,7 @@ if ($Switches -isnot [hashtable]) {
     $Switches = $table
 }
 
-# The summary's columns: the frame line's fields, per frame.
+# The summary uses the frame line's averages and job gauge.
 $metrics = @(
     @{ key = 'fps'; head = 'fps' },
     @{ key = 'ms'; head = 'ms/frame' },
@@ -165,15 +165,16 @@ $metrics = @(
     @{ key = 'back'; head = 'copying back' },
     @{ key = 'draws'; head = 'draws' },
     @{ key = 'dropped'; head = 'dropped' },
-    @{ key = 'making'; head = 'being made' }
+    @{ key = 'making'; head = 'pipeline jobs outstanding' }
 )
 $fields = 'fps', 'ms', 'prep', 'copyms', 'texms', 'gpu', 'back', 'draws', 'dropped', 'making'
 # The 5-second frame line (victory_gpu::host, Meter::frame; its numbers are those of the last
-# second's frames, and its text goes on after "being made)").
+# second's frames; the job gauge is sampled when the line is printed).
 $lineRe = [regex]('^(?<ts>\S+Z)\s+INFO victory_gpu::host: (?<fps>[\d.]+) fps, (?<ms>[\d.]+) ms/frame ' +
     '\((?<prep>[\d.]+) preparing: copies (?<copyms>[\d.]+) ms [\d.]+ MB, textures (?<texms>[\d.]+) ms [\d.]+ MB; ' +
     '(?<gpu>[\d.]+)(?: on the GPU| ms submitting/settling wall time); (?<back>[\d.]+) copying back [\d.]+ MB\), (?<draws>\d+) draws/frame, ' +
-    'dropped (?<dropped>\d+) (?:draws or dispatches|without a host pipeline) \((?<making>\d+) being made\)')
+    'dropped (?<dropped>\d+) (?:direct draws or dispatches/frame|draws or dispatches|without a host pipeline) \(' +
+    '(?<making>\d+) (?:pipeline jobs outstanding|being made)\)')
 $worldDraws = 500
 # The frame log's line of every frame's length (diagnostics builds).
 # (host.rs `FrameTimes::line`: every 5 s, lengths in tenths of a millisecond.)
